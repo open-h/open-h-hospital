@@ -4,6 +4,8 @@
 
 [![Website](https://img.shields.io/badge/Open--H-Website-0A66C2?style=for-the-badge&logo=googlechrome&logoColor=white)](https://www.open-h.org/)
 [![Discord](https://img.shields.io/badge/Discord-Join%20our%20community-7289DA?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/9ZNXKd9JH2)
+[![RFP](https://img.shields.io/badge/RFP-Review_Here-FBCEB1?style=for-the-badge&logo=files&logoColor=white&labelColor=gray)](https://github.com/open-h/open-h-hospital/blob/main/assets/Open-H-Hospital-RFP-v2.docx.pdf)
+[![RFP Submission Form](https://img.shields.io/badge/RFP-Submission_Form-FF4500?style=for-the-badge&logo=googleforms&logoColor=white&labelColor=gray)](https://forms.gle/ATCMp7ohuMm1DbBaA)
 
 <!--
 

@@ -19,7 +19,7 @@ Open-H-Hospital is an open, multi-institution dataset initiative for healthcare 
 | `scripts/synchronization/rosbag_parsing.py` | Extracts timestamped scalar signals from selected ROS1 bag topics. |
 | `scripts/synchronization/temp_cali.py` | Estimates the temporal offset between two periodic signals via sine-wave fitting. |
 | `scripts/synchronization/post_sync.py` | Applies per-topic time offsets and aligns multi-topic messages within a slop tolerance. |
-| `scripts/validation/validate_formatting.py` | Local compliance validator; the final check before a dataset is submitted. |
+| `scripts/validation/validate_formatting.py` | Local compliance validator; the final check before a dataset is submitted. Includes the video-command lag check (see "Validation" below). |
 | `environment.yml` | Pinned conda environment (Python 3.12, `lerobot[dataset]==0.6.0`) for the conversion scripts. |
 | `index.html` + `assets/static/` | GitHub Pages dataset explorer for the v1 release (open-h.github.io/open-h-embodiment). |
 | `ruff.toml` | Lint configuration for the scripts (`ruff check scripts/`). |
@@ -58,11 +58,32 @@ Keep these names identical across the README, template, converters, and validato
 - Ground-truth capture clocks: `observation.meta.host_stamp_ns` for the reference (video) stream, plus `observation.meta.<stream>_stamp_ns` (e.g., `observation.meta.kinematics_stamp_ns`) for each additional stream captured at its own rate and resampled onto the frame timeline (all int64, Unix-epoch nanoseconds, one per frame). LeRobot's canonical `timestamp` column is always the frame timeline (`frame_index / fps`; the library does not accept explicit per-frame timestamps), so raw hardware stamps are preserved losslessly in these pass-through features. Streams must be captured or resampled at a fixed rate; when resampling to the frame timeline, choose the method by field type: linear interpolation for continuous or positional fields, spherical linear interpolation (Slerp) for quaternion orientation, and zeroth-order hold for categorical or slowly-changing metadata.
 - Quality bars (suggested): >= 20 Hz, >= 480p, MP4 video encoding, synchronization tolerance recorded via `tolerance_s` (typical 0.1 s).
 
+## Validation
+
+`scripts/validation/validate_formatting.py <dataset> [-v] [--lag-json out.json]` runs locally (Python 3.12, `lerobot[dataset]==0.6.0`, plus `av`, `opencv-python`, `pandas`, `pyarrow`). It prints ERROR (must fix), WARNING (should fix), INFO and SUCCESS lines and exits 1 if any ERROR remains. Checks, in run order:
+
+- LeRobot v3.0 structure, metadata files, `meta/README.md`, `info.json` (fps, splits incl. `recovery` / `failure`, features, resolution), videos, episodes, the `timestamp` column, synchronization documentation.
+- Capture clocks: `observation.meta.host_stamp_ns` present; every `*_stamp_ns` column only increases, no gaps above 2.5 frames, each stream within one frame of the reference stream, repeated-frame flags below 0.1 %.
+- Calibration: `meta/calibration/camera_intrinsics.json` complete and plausible per camera (size, principal point, coefficient count for the named distortion model, incl. fisheye), extrinsics, robot description (URDF / USD / DH) under `meta/`.
+- State and action: per-dimension names, `action` not a copy of `observation.state`, NaN / Inf, unit quaternions, per-frame control source `observation.meta.action_source`; for velocity-commanded mobile bases also the recommended `observation.meta.*` fields, a command-coverage histogram and agreement of commanded and measured velocity.
+- Anonymization masks (`meta/anonymization/`), episode lengths, `instruction.text`, collection tier and leftover template placeholders in `meta/README.md`.
+- **Video-command lag** (below), then loading through LeRobot.
+
+### Video-command lag check
+
+What it finds: rows whose video frame and commands come from different times. A regular `timestamp` column does not rule this out: a released teleoperation set had the video 0.53 s ahead of the commands (drifting from 0.68 s ahead to 0.30 s behind across episodes) and passed every timestamp check. A world model trained on it reacted weakly to the commands.
+
+How: per segment, cross-correlate the command motion (summed row-to-row displacement of each Cartesian position triplet in `action`, e.g. `x_left/y_left/z_left` or `x_m/y_m/z_m`; zero while a clutch is pressed or an arm is not engaged) with the image motion (mean absolute difference of consecutive grey frames at 160x90), both high-passed over 1 s, over shifts of ±1.2 s. Lag > 0 means the image follows the commands. Long recordings are measured in 60 s segments, sets of short episodes on each episode's first 60 s. A segment needs at least 15 s of active control and 7.2 s of length; readings with correlation below 0.2 are weak. Where `action` has a gripper command on a 0–1 scale (names with `gripper`, `jaw`), the image response around clean jaw onsets is also timed (≥ 50 events per kind).
+
+Rules (defaults): median lag pass −0.100 to +0.100 s, warn to ±0.133 s, else ERROR; spread ≤ 0.035 s pass, ≤ 0.05 s warn, measured as the inter-quartile range / 1.349 (equals the sd for normally spread readings; the plain sd is carried by a few far-off readings on scenes with weak correlation: a set in step read sd 0.36 s but spread 0.025 s, a set with a varying offset 0.24 s in both); drift between first and last third ≤ 0.035 s pass, ≤ 0.05 s warn; long recordings also fail on any clear segment outside −0.150 to +0.167 s; short episodes are never failed singly (jumps > 0.1 s between neighbours are reported). Jaw response peak +0.083 to +0.250 s pass, at or before +0.05 s ERROR; a bootstrap interval wider than 0.1 s, or a maximum on the edge of the ±0.5 s window, means no clean peak and is not judged. The jaw onset is the last flat command row before the jaw moves (synthetic data with a known +0.100 s response reads +0.100 s). The position signal uses only x/y/z position triplets (`quat_x`, `force_x`, `thumbstick_x` and the like are skipped). Under 3 readings or under half of the segments measurable: INCONCLUSIVE (WARNING), never a pass. The method reads about 0.1 s below hand-timed events, so its numbers are only comparable with readings of the same method. Known readings of 60 Hz teleoperation recordings in step: −0.067 to +0.067 s (pass); the defective set: −0.533 s (fails). `scripts/validation/tests/make_lag_test_dataset.py` builds synthetic datasets with a known lag to test the check.
+
+Velocity commands (mobile bases) and other action layouts are measured but not judged against these bands, which come from hand-controller positions; only video clearly ahead of the commands is reported, as a WARNING. Do not tune the measurement parameters (frame size, filter, search range): the reference values hold only for them. Change the bands instead (`--lag-median-pass`, `--lag-median-warn`, `--lag-segment-band`) when a system has a different, verified delay. Options: `--skip-sync-check`, `--skip-jaw-check`, `--lag-camera`, `--lag-max-segments`, `--jaw-max-events`, `--lag-json`.
+
 ## Common Workflows
 
 ### Review a submission
 
-Use the `submission-review` skill (`.claude/skills/submission-review/SKILL.md`). In short: run `scripts/validation/validate_formatting.py` on the dataset, check every required metadata item against the RFP, verify Cartesian end-effector kinematics in `action` / `observation.state`, compute hours of synchronized data, and produce a structured review with a verdict and concrete fixes.
+Use the `submission-review` skill (`.claude/skills/submission-review/SKILL.md`). In short: run `scripts/validation/validate_formatting.py` on the dataset, check every required metadata item against the RFP, verify Cartesian end-effector kinematics in `action` / `observation.state`, compute hours of synchronized data, and produce a structured review with a verdict and concrete fixes. Treat a failed or INCONCLUSIVE video-command lag as a finding of its own: ask for the pairing to be fixed or verified (e.g. by stepping through a few command events frame by frame), never pass it on timestamps alone.
 
 ### Help a contributor convert data
 

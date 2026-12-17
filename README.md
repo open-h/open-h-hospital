@@ -89,7 +89,7 @@ To maintain uniformity and compatibility within the project, all data should adh
 For successful data integration and analysis, please ensure the following requirements are met:
 
 * **README.md**: Complete the [README.md](templates/dataset_template.md) template and include it in your LeRobot dataset's `./meta` directory  
-* **Synchronization Guarantees**: Provide clear documentation regarding the synchronization methods used for your dataset. Include this documentation in your [README.md](templates/dataset_template.md).  
+* **Synchronization Guarantees**: Provide clear documentation regarding the synchronization methods used for your dataset. Include this documentation in your [README.md](templates/dataset_template.md). Each row must pair a video frame with the commands and state of the same moment: the validator measures this from the content (see [Dataset Validation](#-dataset-validation)), because a regular `timestamp` column does not guarantee it.  
 * **Timestamps**: The LeRobot v3.0 `timestamp` column is always computed as `frame_index / fps`, so resample/align your captures to the camera stream at a fixed rate before conversion (see the synchronization section below). Preserve the raw acquisition clock as a pass-through feature `observation.meta.host_stamp_ns` (`int64`, shape `(1,)`, Unix-epoch nanoseconds); if streams carry distinct clocks, add per-sensor variants such as `observation.meta.em_stamp_ns`.
 * **Camera Intrinsics (optical cameras)**: where you provide a calibrated RGB camera, include its intrinsics as a static calibration file at `meta/calibration/camera_intrinsics.json` (needed for depth, 3D reconstruction, and stereo). See [Camera Intrinsics](#camera-intrinsics).
 
@@ -407,8 +407,18 @@ Before submitting your dataset, run the provided validation script to ensure com
 To run the validation script:
 
 ```bash
-python scripts/validation/validate_formatting.py /path/to/your/dataset
+python scripts/validation/validate_formatting.py /path/to/your/dataset          # add -v to see every check
 ```
+
+It reports ERROR (must fix), WARNING (should fix), INFO and SUCCESS, and exits with 1 if any error remains. Besides structure and metadata it checks:
+
+- **Capture clocks**: `observation.meta.host_stamp_ns` and per-stream `*_stamp_ns` only increase, have no gaps, and agree within one frame; repeated frames stay below 0.1 %.
+- **Calibration**: camera intrinsics (including fisheye models) and extrinsics, robot description (URDF, USD or DH parameters).
+- **State and action**: named dimensions, `action` separate from the measured state, no NaN, unit quaternions, a per-frame control source (`observation.meta.action_source`); for mobile bases, command coverage and commanded vs measured velocity.
+- **Anonymization**: per-frame masks of anonymized pixels, if any were anonymized.
+- **Video-command lag**: decodes the video and measures how long the image's motion follows the motion of the commands. It catches frames stored with commands from a different time, which has happened in released data with perfectly regular timestamps. The video ahead of the commands, a lag that drifts, or a lag that varies across episodes is an error. It needs stretches of active, varied motion (at least 15 s per minute of recording); otherwise the result is INCONCLUSIVE.
+
+The lag check decodes video and can take several minutes on large datasets. Useful options: `--lag-json readings.json` (every reading), `--lag-camera observation.images.<view>`, `--lag-max-segments N`, `--skip-sync-check`. If your system has a verified delay outside the default band, set `--lag-median-pass LOW,HIGH` and state the delay in your `meta/README.md`.
 
 This tool helps identify common issues before submission and ensures your dataset can be easily integrated.
 

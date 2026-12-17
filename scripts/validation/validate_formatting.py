@@ -22,6 +22,16 @@ The script performs comprehensive checks on:
 - Healthcare-specific metadata
 - Data quality metrics (fps, resolution, synchronization)
 - Recovery/failure example handling
+- Capture clocks (host_stamp_ns and per-stream stamps: monotonic, gaps,
+  offsets between streams, repeated frames)
+- Calibration (camera intrinsics and extrinsics, robot description)
+- State and action (names, commanded vs measured, quaternions, control source,
+  mobile-base fields, command coverage)
+- Anonymization masks, episode structure, README template leftovers
+- Video-command lag: decodes the video and measures the offset between image
+  motion and command motion. This finds frames stored with commands from a
+  different time, which a regular timestamp column does not reveal.
+  Skip with --skip-sync-check.
 """
 
 import argparse
@@ -100,6 +110,224 @@ class ValidationReport:
         return self.error_count == 0
 
 
+# ---------------------------------------------------------------------------
+# Video-command lag detection
+#
+# Detects a time offset between the stored video frames and the stored
+# commands (`action`) of the same rows. Such an offset passes every check of
+# the `timestamp` column: it was found in a released dataset whose timestamps
+# were regular. The reference values (bands below) were measured with exactly
+# this procedure on 60 Hz teleoperation recordings, so the parameters below
+# must not be changed.
+#
+# Sign convention: lag = time by which the image's motion follows the
+# commands' motion. Positive = image changes after the command (expected
+# physical delay). Negative = video ahead of the commands (cannot be real).
+# ---------------------------------------------------------------------------
+
+LAG_MAX_S = 1.2  # search range of the cross-correlation, seconds
+LAG_FRAME_SIZE = (160, 90)  # grey frames for the image-motion signal
+LAG_SEGMENT_S = 60.0  # segment length for long recordings
+LAG_MIN_ACTIVE_S = 15.0  # minimum active control per segment
+LAG_MIN_SEGMENT_FACTOR = 6  # minimum segment length = 6 x LAG_MAX_S
+LAG_MIN_CORR = 0.2  # below this the reading is weak
+
+JAW_FRAME_SIZE = (320, 180)
+JAW_FLAT_S, JAW_FLAT_RANGE = 0.3, 0.03
+JAW_STEP_S, JAW_STEP_MIN = 0.1, 0.25
+JAW_REFRACTORY_S = 0.8
+JAW_CLEAN_BEFORE_S, JAW_CLEAN_AFTER_S = 0.4, 0.8
+JAW_CLIP_BEFORE_S, JAW_CLIP_AFTER_S = 1.2, 1.0
+JAW_TOP_PIXELS = 0.02
+JAW_PEAK_WINDOW_S = 0.5
+JAW_BOOTSTRAP = 300
+JAW_MIN_EVENTS = 50
+JAW_MAX_INTERVAL = 0.1  # wider 95 % interval = no clean peak (clean readings were 0.02-0.05 s wide)
+
+# Default pass / warn bands. The method reads about 0.1 s below hand-timed
+# events, so data in step can read slightly negative. The defaults span
+# recordings known to be in step and to train well (medians between -0.067 s
+# and +0.067 s) and still fail the defect this check exists for (median
+# -0.53 s, spread 0.24 s). A dataset only slightly ahead is caught by the jaw
+# response instead.
+# Systems with another known delay can set their own band
+# (--lag-median-pass, --lag-median-warn, --lag-segment-band).
+LAG_MEDIAN_PASS = (-0.100, 0.100)
+LAG_MEDIAN_WARN = (-0.133, 0.133)
+LAG_SEGMENT_BAND = (-0.150, 0.167)
+LAG_SD_PASS, LAG_SD_WARN = 0.035, 0.05
+LAG_DRIFT_PASS, LAG_DRIFT_WARN = 0.035, 0.05
+JAW_PASS = (0.083, 0.250)
+JAW_FAIL_AT_OR_BEFORE = 0.05
+
+GRIPPER_TOKENS = ("gripper", "jaw")
+# Name tokens that mark x/y/z triplets which are not Cartesian positions
+NON_POSITION_TOKENS = {
+    "q", "quat", "quaternion", "rot", "rotation", "orient", "orientation", "ori", "euler", "rpy",
+    "ang", "angle", "angular", "axis", "vel", "velocity", "acc", "accel", "acceleration",
+    "force", "torque", "wrench", "tau", "thumbstick", "joystick",
+}
+VELOCITY_NAME_RE = (
+    r"(^|_)(vx|vy|vz|wx|wy|wz|v_x|v_y|w_z|linear_x|linear_y|angular_z|"
+    r"cmd_forward|cmd_lateral|cmd_yaw|forward|lateral|yaw_rate)(_|$)"
+)
+
+
+def _feature_names(feature: Optional[Dict]) -> List[str]:
+    """Flat list of per-dimension names of a feature in info.json, or []."""
+    if not isinstance(feature, dict):
+        return []
+    names = feature.get("names")
+    if isinstance(names, dict):  # e.g. {"motors": [...]} or {"axes": [...]}
+        for value in names.values():
+            if isinstance(value, list):
+                return [str(n) for n in value]
+        return []
+    if isinstance(names, list) and all(isinstance(n, str) for n in names):
+        return list(names)
+    return []
+
+
+def _position_triplets(names: List[str]) -> List[tuple]:
+    """Column triplets (x, y, z) of Cartesian positions.
+
+    Matches names whose underscore-separated tokens differ only in x/y/z:
+    `x_left`/`y_left`/`z_left` (two hand controllers), `x_m`/`y_m`/`z_m`
+    (Open-H convention), `psm1_x_m`, ... Names with a token of orientation,
+    velocity, force or input devices (`quat_x_left`, `force_x`, `thumbstick_x`)
+    are not positions and are skipped.
+    """
+    index = {name: i for i, name in enumerate(names)}
+    triplets = []
+    for name in names:
+        tokens = name.split("_")
+        if any(t.lower() in NON_POSITION_TOKENS for t in tokens):
+            continue
+        for t, token in enumerate(tokens):
+            if token not in ("x", "X"):
+                continue
+            others = []
+            for axis in ("y", "z"):
+                swapped = list(tokens)
+                swapped[t] = axis if token == "x" else axis.upper()
+                others.append("_".join(swapped))
+            if all(o in index for o in others):
+                triplets.append((index[name], index[others[0]], index[others[1]]))
+    return triplets
+
+
+def _command_signal(action: np.ndarray, names: List[str]) -> tuple:
+    """Per-row command-motion signal and the method used.
+
+    - "position": summed norm of the row-to-row displacement of every Cartesian
+      position triplet in `action` (the hand-motion signal; reference
+      values exist only for this method).
+    - "velocity": summed magnitude of the velocity commands (mobile bases),
+      each dimension divided by its standard deviation. No reference band yet.
+    - "generic": norm of the row-to-row change of the standardised action
+      vector. No reference band yet.
+    """
+    import re
+
+    triplets = _position_triplets(names) if names else []
+    if triplets:
+        total = np.zeros(len(action))
+        for triplet in triplets:
+            position = action[:, list(triplet)]
+            total += np.linalg.norm(
+                np.diff(position, axis=0, prepend=position[:1]), axis=1
+            )
+        return total, "position"
+    velocity = [i for i, n in enumerate(names) if re.search(VELOCITY_NAME_RE, n.lower())]
+    if velocity:
+        v = action[:, velocity]
+        return (np.abs(v) / (v.std(axis=0) + 1e-12)).sum(axis=1), "velocity"
+    a = (action - action.mean(axis=0)) / (action.std(axis=0) + 1e-12)
+    return np.linalg.norm(np.diff(a, axis=0, prepend=a[:1]), axis=1), "generic"
+
+
+def _idle_rows(
+    action: np.ndarray,
+    state: Optional[np.ndarray],
+    action_names: List[str],
+    state_names: List[str],
+) -> tuple:
+    """Rows without control: a clutch pressed or an arm not engaged.
+
+    Clutch columns: names in `action` containing "clutch" (> 0.5 = pressed).
+    Engagement: names in `observation.state` containing "engaged" (not all 1 =
+    idle).
+    Returns (idle mask, whether any such flag exists).
+    """
+    idle = np.zeros(len(action), dtype=bool)
+    clutch = [i for i, n in enumerate(action_names) if "clutch" in n.lower()]
+    engaged = []
+    if clutch:
+        idle |= (action[:, clutch] > 0.5).any(axis=1)
+    if state is not None and state.ndim == 2:
+        engaged = [i for i, n in enumerate(state_names) if "engaged" in n.lower()]
+        if engaged:
+            idle |= ~(state[:, engaged] == 1).all(axis=1)
+    return idle, bool(clutch or engaged)
+
+
+def _highpass(signal: np.ndarray, width: int) -> np.ndarray:
+    return signal - np.convolve(signal, np.ones(width) / width, mode="same")
+
+
+def _lag_of(command: np.ndarray, motion: np.ndarray, fps: float) -> Dict:
+    """Shift of the image motion against the command motion."""
+    a, b = _highpass(command, round(fps)), _highpass(motion, round(fps))
+    a, b = a / (a.std() + 1e-12), b / (b.std() + 1e-12)
+    span, count = round(LAG_MAX_S * fps), len(a)
+    lags = np.arange(-span, span + 1)
+    corr = np.array(
+        [np.mean(a[span : count - span] * b[span + k : count - span + k]) for k in lags]
+    )
+    k = int(np.argmax(corr))
+    return {"lag": float(lags[k] / fps), "corr": float(corr[k])}
+
+
+def _grey_frames(path: str, start: float, count: int, fps: float, size=LAG_FRAME_SIZE):
+    """`count` consecutive grey frames from `start` seconds in a video file."""
+    import av
+
+    done = 0
+    with av.open(path) as container:
+        stream = container.streams.video[0]
+        origin = stream.start_time or 0
+        container.seek(
+            origin + int(max(0.0, start - 1.0) / stream.time_base), stream=stream
+        )
+        for frame in container.decode(stream):
+            if float((frame.pts - origin) * stream.time_base) < start - 0.5 / fps:
+                continue
+            yield frame.reformat(
+                width=size[0], height=size[1], format="gray"
+            ).to_ndarray().astype(np.float32)
+            done += 1
+            if done == count:
+                return
+    raise ValueError(f"{path}: decoded {done} of {count} frames from {start:.3f} s")
+
+
+def _image_motion(path: str, start: float, count: int, fps: float) -> np.ndarray:
+    """Mean absolute difference of consecutive grey frames; the first value is 0."""
+    motion, previous = np.zeros(count), None
+    for index, frame in enumerate(_grey_frames(path, start, count, fps)):
+        if previous is not None:
+            motion[index] = np.abs(frame - previous).mean()
+        previous = frame
+    return motion
+
+
+def _running_median(values: np.ndarray, width: int = 5) -> np.ndarray:
+    half = width // 2
+    return np.array(
+        [np.median(values[max(0, i - half) : i + half + 1]) for i in range(len(values))]
+    )
+
+
 class OpenHDatasetValidator:
     """Validator for Open-H LeRobot datasets"""
 
@@ -126,25 +354,184 @@ class OpenHDatasetValidator:
         "observation.meta.tool",
         "observation.meta.force",
         "observation.meta.probe",
+        "observation.meta.action_source",
+        "observation.meta.base_velocity",
+        "observation.meta.attachment",
         "instruction.text",
     ]
 
-    def __init__(self, dataset_path: Path, verbose: bool = False):
+    # Recommended per-frame fields for mobile robots (data recommendations, section 3)
+    MOBILE_RECOMMENDED_FEATURES = {
+        "observation.meta.base_velocity": "measured base velocity",
+        "observation.meta.executed_action": "command actually executed after safety layers",
+        "observation.meta.imu": "IMU angular velocity and linear acceleration",
+        "observation.meta.safety_event": "protective / emergency stops and collisions",
+    }
+
+    KNOWN_DISTORTION_MODELS = {
+        "none": 0,
+        "opencv_radtan": (4, 5, 8, 12, 14),
+        "opencv_fisheye": 4,
+        "kannala_brandt": 4,
+        "equidistant": 4,
+        "double_sphere": 2,
+        "unified": 1,
+    }
+
+    def __init__(
+        self,
+        dataset_path: Path,
+        verbose: bool = False,
+        sync_options: Optional[Dict] = None,
+    ):
         """
         Initialize validator with dataset path
 
         Args:
             dataset_path: Path to local dataset directory
             verbose: Enable verbose output
+            sync_options: Settings of the video-command lag check (see main())
         """
         self.verbose = verbose
         self.report = ValidationReport()
+        self.sync_options = {
+            "enabled": True,
+            "camera": None,
+            "max_segments": 300,
+            "median_pass": LAG_MEDIAN_PASS,
+            "median_warn": LAG_MEDIAN_WARN,
+            "segment_band": LAG_SEGMENT_BAND,
+            "jaw": True,
+            "jaw_max_events": 200,
+            "json_out": None,
+        }
+        self.sync_options.update(sync_options or {})
 
         self.dataset_path = Path(dataset_path)
         self.report.dataset_path = self.dataset_path
 
         if not self.dataset_path.exists():
             raise ValueError(f"Dataset path does not exist: {self.dataset_path}")
+
+        self._info_cache: Optional[Dict] = None
+        self._episodes_cache = None
+        self._frames_cache: Dict[str, object] = {}
+
+    # ------------------------------------------------------------------
+    # Shared loaders
+    # ------------------------------------------------------------------
+
+    def _info(self) -> Dict:
+        """meta/info.json, or {} if missing or invalid."""
+        if self._info_cache is None:
+            try:
+                with open(self.dataset_path / "meta" / "info.json", encoding="utf-8") as f:
+                    self._info_cache = json.load(f)
+            except (OSError, json.JSONDecodeError):
+                self._info_cache = {}
+        return self._info_cache
+
+    def _fps(self) -> Optional[float]:
+        try:
+            fps = float(self._info().get("fps"))
+            return fps if fps > 0 else None
+        except (TypeError, ValueError):
+            return None
+
+    def _episodes(self):
+        """Episode metadata (meta/episodes) as a DataFrame sorted by episode, or None."""
+        if self._episodes_cache is None:
+            import pandas as pd
+
+            files = sorted((self.dataset_path / "meta" / "episodes").glob("chunk-*/file-*.parquet"))
+            if not files:
+                return None
+            df = pd.concat([pd.read_parquet(f) for f in files], ignore_index=True)
+            self._episodes_cache = df.sort_values("episode_index").reset_index(drop=True)
+        return self._episodes_cache
+
+    def _frames(self, columns: List[str]):
+        """Data rows with the requested columns (those that exist), sorted by
+        episode and frame index. Cached per column set."""
+        import pandas as pd
+        import pyarrow.parquet as pq
+
+        key = ",".join(sorted(columns))
+        if key in self._frames_cache:
+            return self._frames_cache[key]
+        files = sorted((self.dataset_path / "data").glob("chunk-*/file-*.parquet"))
+        parts = []
+        for f in files:
+            available = set(pq.read_schema(f).names)
+            wanted = [c for c in ["episode_index", "frame_index"] + columns if c in available]
+            parts.append(pd.read_parquet(f, columns=list(dict.fromkeys(wanted))))
+        df = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
+        if {"episode_index", "frame_index"} <= set(df.columns):
+            df = df.sort_values(["episode_index", "frame_index"]).reset_index(drop=True)
+        self._frames_cache[key] = df
+        return df
+
+    @staticmethod
+    def _image_hw(feature_info: Dict) -> tuple:
+        """(height, width) of an image feature; honours channels-first shapes."""
+        shape = list(feature_info.get("shape", []))
+        names = feature_info.get("names")
+        if isinstance(names, list) and "height" in names and "width" in names and len(names) == len(shape):
+            return shape[names.index("height")], shape[names.index("width")]
+        if len(shape) == 3 and shape[0] in (1, 3, 4) and shape[2] not in (1, 3, 4):
+            return shape[1], shape[2]
+        return shape[0], shape[1]
+
+    def _feature_alias(self, *candidates: str) -> Optional[str]:
+        """First existing feature among the candidates (Open-H name first)."""
+        features = self._info().get("features", {})
+        return next((c for c in candidates if c in features), None)
+
+    @staticmethod
+    def _stack(series) -> np.ndarray:
+        """Column of per-row vectors (or scalars) as a 2-D float array."""
+        values = series.to_numpy()
+        if len(values) and isinstance(values[0], (list, tuple, np.ndarray)):
+            return np.stack([np.asarray(v, dtype=np.float64) for v in values])
+        return np.asarray(values, dtype=np.float64).reshape(len(values), -1)
+
+    def _video_features(self) -> List[str]:
+        features = self._info().get("features", {})
+        return [
+            k
+            for k, v in features.items()
+            if k.startswith(self.RECOMMENDED_IMAGE_PREFIX)
+            and isinstance(v, dict)
+            and v.get("dtype") == "video"
+        ]
+
+    def _video_location(self, episode: Dict, video_key: str) -> Optional[tuple]:
+        """(path, start seconds) of an episode's frames in its video file.
+
+        LeRobot v3.0: several episodes can share a file; frame r of the episode
+        is at `from_timestamp + r / fps`. LeRobot v2.1: one file per episode.
+        """
+        info = self._info()
+        template = info.get("video_path")
+        if not template:
+            return None
+        ep = int(episode["episode_index"])
+        chunk_col = f"videos/{video_key}/chunk_index"
+        if chunk_col in episode:
+            path = template.format(
+                video_key=video_key,
+                chunk_index=int(episode[chunk_col]),
+                file_index=int(episode[f"videos/{video_key}/file_index"]),
+            )
+            start = float(episode.get(f"videos/{video_key}/from_timestamp", 0.0) or 0.0)
+        else:
+            chunks_size = int(info.get("chunks_size", 1000) or 1000)
+            path = template.format(
+                episode_chunk=ep // chunks_size, video_key=video_key, episode_index=ep
+            )
+            start = 0.0
+        full = self.dataset_path / path
+        return (str(full), start) if full.exists() else None
 
     def add_result(
         self,
@@ -463,7 +850,7 @@ class OpenHDatasetValidator:
         if "shape" in feature_info:
             shape = feature_info["shape"]
             if len(shape) >= 2:
-                height, width = shape[0], shape[1]
+                height, width = self._image_hw(feature_info)
                 if height < self.MIN_RESOLUTION[0] or width < self.MIN_RESOLUTION[1]:
                     self.add_result(
                         ValidationLevel.WARNING,
@@ -1186,6 +1573,754 @@ class OpenHDatasetValidator:
                         f"Could not read data parquet files: {str(e)[:100]}",
                     )
 
+    # ------------------------------------------------------------------
+    # Video-command lag (see the module-level notes above _lag_of)
+    # ------------------------------------------------------------------
+
+    def validate_video_command_sync(self):
+        """Measure the offset between image motion and command motion.
+
+        A check of the timestamp columns cannot find this defect: stored rows
+        can pair each frame with commands from a different time while all
+        timestamps are regular.
+        """
+        category = "Video-Command Sync"
+        opts = self.sync_options
+        if not opts["enabled"]:
+            self.add_result(ValidationLevel.INFO, category, "Lag check skipped (--skip-sync-check)")
+            return
+        try:
+            import av  # noqa: F401
+            import pandas as pd  # noqa: F401
+        except ImportError:
+            self.add_result(
+                ValidationLevel.WARNING,
+                category,
+                "PyAV or pandas not installed: video-command lag not measured",
+                "Install with: pip install av pandas pyarrow",
+            )
+            return
+
+        info, fps = self._info(), self._fps()
+        features = info.get("features", {})
+        videos = self._video_features()
+        episodes = self._episodes()
+        if fps is None or "action" not in features or not videos or episodes is None:
+            self.add_result(
+                ValidationLevel.INFO,
+                category,
+                "Lag not measured: needs fps, an 'action' feature, a video feature and episode metadata",
+            )
+            return
+        camera = opts["camera"] or videos[0]
+        if camera not in videos:
+            self.add_result(
+                ValidationLevel.WARNING,
+                category,
+                f"--lag-camera '{camera}' is not a video feature; choose one of {videos}",
+            )
+            return
+
+        action_names = _feature_names(features.get("action"))
+        state_names = _feature_names(features.get("observation.state"))
+        columns = ["action"] + (["observation.state"] if "observation.state" in features else [])
+        df = self._frames(columns)
+        if "action" not in df.columns or "episode_index" not in df.columns:
+            return
+        episode_rows = {int(r["episode_index"]): r for r in episodes.to_dict("records")}
+
+        seg_rows = round(LAG_SEGMENT_S * fps)
+        min_rows = round(LAG_MIN_SEGMENT_FACTOR * LAG_MAX_S * fps)
+        min_active = round(LAG_MIN_ACTIVE_S * fps)
+        lengths = df.groupby("episode_index").size()
+        long_mode = float(np.median(lengths)) / fps >= 2 * LAG_SEGMENT_S
+
+        # Command signals and the candidate segments
+        signals, candidates, method, has_flags = {}, [], None, False
+        total_segments, skipped = 0, {"too short": 0, "too little active control": 0}
+        for ep, group in df.groupby("episode_index", sort=True):
+            action = self._stack(group["action"])
+            state = self._stack(group["observation.state"]) if "observation.state" in group else None
+            command, method = _command_signal(action, action_names)
+            idle, flags = _idle_rows(action, state, action_names, state_names)
+            has_flags = has_flags or flags
+            if flags:
+                active = ~idle
+            else:  # no clutch / engagement flags: active = rows with command motion
+                active = command > 0.05 * (np.percentile(command, 95) + 1e-12)
+            command = command.copy()
+            command[idle] = 0.0
+            signals[int(ep)] = command
+            starts = range(0, len(command), seg_rows) if long_mode else [0]
+            for first in starts:
+                total_segments += 1
+                n = min(seg_rows, len(command) - first)
+                if n < min_rows:
+                    skipped["too short"] += 1
+                elif int(active[first : first + n].sum()) < min_active:
+                    skipped["too little active control"] += 1
+                else:
+                    candidates.append((int(ep), first, n, float(active[first : first + n].sum() / fps)))
+
+        selected = candidates
+        if len(candidates) > opts["max_segments"]:
+            picks = np.unique(np.linspace(0, len(candidates) - 1, opts["max_segments"]).round().astype(int))
+            selected = [candidates[i] for i in picks]
+
+        readings, failures = [], []
+        for ep, first, n, active_s in selected:
+            location = self._video_location(episode_rows.get(ep, {"episode_index": ep}), camera)
+            if location is None:
+                failures.append(f"episode {ep}: video file not found")
+                continue
+            path, start = location
+            try:
+                motion = _image_motion(path, start + first / fps, n, fps)
+            except Exception as e:  # decoding problems are reported, not fatal
+                failures.append(f"episode {ep} @ {first / fps:.0f} s: {e}")
+                continue
+            reading = _lag_of(signals[ep][first : first + n], motion, fps)
+            reading.update({"episode": ep, "start_s": first / fps, "rows": n, "active_s": active_s})
+            readings.append(reading)
+
+        self._report_lag(category, readings, failures, skipped, total_segments, candidates,
+                         selected, method, camera, long_mode, fps)
+        if opts["jaw"]:
+            self._jaw_response(df, action_names, state_names, episode_rows, camera, fps)
+
+    def _report_lag(self, category, readings, failures, skipped, total_segments, candidates,
+                    selected, method, camera, long_mode, fps):
+        """Apply the pass / warn / fail rules."""
+        opts = self.sync_options
+        unit = "60 s segments" if long_mode else "episodes (first 60 s each)"
+        validated = method == "position"
+        note = (
+            "" if validated else
+            f" [command signal '{method}': the bands come from hand-controller positions; for this "
+            "signal readings are reported, not judged, except video clearly ahead of the commands]"
+        )
+
+        def emit(level, message, details=None, physical=False):
+            # physical=True: the rule holds for any robot (video cannot lead the commands)
+            if not validated and level != ValidationLevel.SUCCESS:
+                level = ValidationLevel.WARNING if physical else ValidationLevel.INFO
+            self.add_result(level, category, message + (note if level != ValidationLevel.SUCCESS else ""), details)
+
+        if failures:
+            self.add_result(
+                ValidationLevel.WARNING,
+                category,
+                f"{len(failures)} segment(s) could not be decoded",
+                "; ".join(failures[:5]),
+            )
+        lags = np.array([r["lag"] for r in readings])
+        corrs = np.array([r["corr"] for r in readings])
+        measurable_share = len(candidates) / total_segments if total_segments else 0.0
+        decoded_share = len(readings) / len(selected) if selected else 0.0
+        coverage = measurable_share * decoded_share
+        summary = (
+            f"camera {camera}, command signal '{method}', {unit}: {len(readings)} measured of "
+            f"{total_segments} ({len(selected)} selected of {len(candidates)} measurable; skipped: "
+            + ", ".join(f"{v} {k}" for k, v in skipped.items()) + ")"
+        )
+        if len(readings):
+            summary += (
+                f"; median lag {np.median(lags):+.3f} s, 10th-90th percentile "
+                f"{np.percentile(lags, 10):+.3f} to {np.percentile(lags, 90):+.3f} s, "
+                f"sd {lags.std():.3f} s, weak readings (corr < {LAG_MIN_CORR}) "
+                f"{int((corrs < LAG_MIN_CORR).sum())}"
+            )
+        self.add_result(ValidationLevel.INFO, category, "Lag measurement: " + summary)
+        if opts.get("json_out"):
+            try:
+                with open(opts["json_out"], "w", encoding="utf-8") as f:
+                    json.dump({"summary": summary, "fps": fps, "camera": camera, "method": method,
+                               "mode": unit, "readings": readings}, f, indent=1)
+            except OSError as e:
+                self.add_result(ValidationLevel.WARNING, category, f"Could not write --lag-json: {e}")
+
+        if len(readings) < 3 or coverage < 0.5:
+            self.add_result(
+                ValidationLevel.WARNING,
+                category,
+                "Video-command lag INCONCLUSIVE: fewer than 3 readings or under half of all "
+                f"{unit} measurable ({coverage:.0%})",
+                "The check needs active, varied command motion (at least 15 s per segment). "
+                "Record longer active stretches, or verify the pairing of frames and commands by hand.",
+            )
+            return
+
+        # Spread: the inter-quartile range scaled to a standard deviation (IQR / 1.349). The
+        # plain sd is carried by a few far-off readings on scenes with weak correlation: a set
+        # in step read sd 0.36 s but 0.025 s here, a set with a varying offset 0.24 s in both.
+        median = float(np.median(lags))
+        spread = float((np.percentile(lags, 75) - np.percentile(lags, 25)) / 1.349)
+        lo_p, hi_p = opts["median_pass"]
+        lo_w, hi_w = opts["median_warn"]
+        if lo_p <= median <= hi_p:
+            emit(ValidationLevel.SUCCESS, f"Median lag {median:+.3f} s within the pass band {lo_p:+.3f} to {hi_p:+.3f} s")
+        elif lo_w <= median <= hi_w:
+            emit(ValidationLevel.WARNING, f"Median lag {median:+.3f} s outside the pass band "
+                 f"({lo_p:+.3f} to {hi_p:+.3f} s) but within {lo_w:+.3f} to {hi_w:+.3f} s")
+        elif median < lo_w:
+            # Holds for any robot: the image cannot change before the command
+            emit(ValidationLevel.ERROR,
+                 f"Median lag {median:+.3f} s: the video is ahead of the commands, which cannot be real. "
+                 "Frames and commands of the same row come from different times.",
+                 "A regular timestamp column does not rule this out. Re-pair the streams from the capture clocks.",
+                 physical=True)
+        else:
+            emit(ValidationLevel.ERROR, f"Median lag {median:+.3f} s: the image follows the commands later than "
+                 f"{hi_w:+.3f} s",
+                 "If this system has a known larger delay, set --lag-median-pass / --lag-median-warn.")
+
+        text = f"Lag spread {spread:.3f} s (inter-quartile range / 1.349; plain sd {lags.std():.3f} s)"
+        if spread <= LAG_SD_PASS:
+            emit(ValidationLevel.SUCCESS, f"{text} ≤ {LAG_SD_PASS} s")
+        elif spread <= LAG_SD_WARN:
+            emit(ValidationLevel.WARNING, f"{text} above {LAG_SD_PASS} s")
+        else:
+            emit(ValidationLevel.ERROR, f"{text} above {LAG_SD_WARN} s: "
+                 "the offset is not constant across the dataset")
+
+        if len(lags) >= 6:
+            third = len(lags) // 3
+            drift = float(np.median(lags[-third:]) - np.median(lags[:third]))
+            where = "across the recording" if long_mode else "along the episode index"
+            if abs(drift) <= LAG_DRIFT_PASS:
+                emit(ValidationLevel.SUCCESS, f"Lag drift {where}: {drift:+.3f} s")
+            elif abs(drift) <= LAG_DRIFT_WARN:
+                emit(ValidationLevel.WARNING, f"Lag drift {where}: {drift:+.3f} s (beyond ±{LAG_DRIFT_PASS} s)")
+            else:
+                emit(ValidationLevel.ERROR, f"Lag drift {where}: {drift:+.3f} s (beyond ±{LAG_DRIFT_WARN} s): "
+                     "the clocks of video and commands drift apart")
+
+        lo_s, hi_s = opts["segment_band"]
+        strong = [r for r in readings if r["corr"] >= LAG_MIN_CORR]
+        outside = [r for r in strong if not lo_s <= r["lag"] <= hi_s]
+        listing = ", ".join(f"ep {r['episode']} @ {r['start_s']:.0f} s: {r['lag']:+.3f} s" for r in outside[:10])
+        if long_mode:
+            if outside:
+                emit(ValidationLevel.ERROR, f"{len(outside)} of {len(strong)} clear segment readings outside "
+                     f"{lo_s:+.3f} to {hi_s:+.3f} s", listing)
+            elif strong:
+                emit(ValidationLevel.SUCCESS, f"All {len(strong)} clear segment readings within {lo_s:+.3f} to {hi_s:+.3f} s")
+        else:
+            # Short episodes can read wrong by a whole second: report, do not fail on single episodes
+            if outside:
+                self.add_result(ValidationLevel.INFO, category,
+                                f"{len(outside)} single episode(s) read outside {lo_s:+.3f} to {hi_s:+.3f} s "
+                                "(single short episodes can misread; judged by median, spread and neighbours)",
+                                listing)
+            smooth = _running_median(lags, 5)
+            jumps = [i for i in range(1, len(smooth)) if abs(smooth[i] - smooth[i - 1]) > 0.1]
+            if jumps:
+                emit(ValidationLevel.WARNING,
+                     f"The lag jumps by more than 0.1 s between neighbouring episodes at {len(jumps)} place(s)",
+                     ", ".join(f"before episode {readings[i]['episode']}: {smooth[i - 1]:+.3f} -> {smooth[i]:+.3f} s"
+                               for i in jumps[:10]))
+
+    def _jaw_response(self, df, action_names, state_names, episode_rows, camera, fps):
+        """Image response around gripper (jaw) command onsets."""
+        import pandas as pd
+
+        category = "Video-Command Sync"
+        grippers = [i for i, n in enumerate(action_names) if any(t in n.lower() for t in GRIPPER_TOKENS)]
+        if not grippers:
+            self.add_result(ValidationLevel.INFO, category,
+                            "Jaw response not applicable: no gripper command in 'action' "
+                            f"(names containing {', '.join(GRIPPER_TOKENS)})")
+            return
+        actions = {int(ep): self._stack(g["action"]) for ep, g in df.groupby("episode_index", sort=True)}
+        values = np.concatenate([a[:, grippers] for a in actions.values()])
+        if np.nanmax(values) - np.nanmin(values) > 2.0:
+            self.add_result(ValidationLevel.INFO, category,
+                            "Jaw response not measured: gripper commands are not on a 0-1 scale, "
+                            "the event thresholds do not apply")
+            return
+        flat, step = round(JAW_FLAT_S * fps), round(JAW_STEP_S * fps)
+        refractory = round(JAW_REFRACTORY_S * fps)
+        before, after = round(JAW_CLEAN_BEFORE_S * fps), round(JAW_CLEAN_AFTER_S * fps)
+        clip_before, clip_after = round(JAW_CLIP_BEFORE_S * fps), round(JAW_CLIP_AFTER_S * fps)
+        margin_before, margin_after = max(flat, before, clip_before), max(step, after, clip_after)
+
+        events = {"closing": [], "opening": []}
+        states = {int(ep): self._stack(g["observation.state"]) for ep, g in df.groupby("episode_index")} \
+            if "observation.state" in df.columns else {}
+        for ep, action in actions.items():
+            idle, _ = _idle_rows(action, states.get(ep), action_names, state_names)
+            rows = len(action)
+            if rows <= margin_before + margin_after:
+                continue
+            for side in grippers:
+                x = pd.Series(action[:, side])
+                past = (x.rolling(flat + 1).max() - x.rolling(flat + 1).min()).to_numpy()
+                # the onset is the last flat row: the window one row longer is no longer flat
+                departs = np.roll((x.rolling(flat + 2).max() - x.rolling(flat + 2).min()).to_numpy(), -1)
+                change = np.zeros(rows)
+                for k in range(1, step + 1):
+                    shifted = np.roll(x.to_numpy(), -k) - x.to_numpy()
+                    shifted[rows - k:] = 0
+                    change = np.where(np.abs(shifted) > np.abs(change), shifted, change)
+                candidates = np.flatnonzero((past <= JAW_FLAT_RANGE) & (departs > JAW_FLAT_RANGE)
+                                            & (np.abs(change) >= JAW_STEP_MIN))
+                last = -10**9
+                for i in candidates:
+                    if i < margin_before or i >= rows - margin_after or i - last < refractory:
+                        continue
+                    window = slice(i - before, i + after + 1)
+                    if idle[window].any():
+                        continue
+                    if any(np.ptp(action[window, o]) > JAW_FLAT_RANGE for o in grippers if o != side):
+                        continue
+                    events["closing" if change[i] < 0 else "opening"].append((ep, int(i)))
+                    last = i
+
+        count = clip_before + clip_after + 1
+        times = (np.arange(1, count) - clip_before) / fps
+        window = np.abs(times) <= JAW_PEAK_WINDOW_S
+        rng = np.random.default_rng(0)
+        for kind, found in events.items():
+            if len(found) < JAW_MIN_EVENTS:
+                self.add_result(ValidationLevel.INFO, category,
+                                f"Jaw {kind} response not measured: {len(found)} clean events "
+                                f"(needs {JAW_MIN_EVENTS})")
+                continue
+            if len(found) > self.sync_options["jaw_max_events"]:
+                picks = np.linspace(0, len(found) - 1, self.sync_options["jaw_max_events"]).round().astype(int)
+                found = [found[i] for i in np.unique(picks)]
+            curves = []
+            for ep, i in found:
+                location = self._video_location(episode_rows.get(ep, {"episode_index": ep}), camera)
+                if location is None:
+                    continue
+                path, start = location
+                try:
+                    clip = np.stack(list(_grey_frames(path, start + (i - clip_before) / fps, count, fps, JAW_FRAME_SIZE)))
+                except Exception as e:  # counted via the number of decoded events below
+                    if self.verbose:
+                        print(f"    jaw event episode {ep} row {i}: {e}")
+                    continue
+                diff = np.abs(np.diff(clip, axis=0))
+                total = diff.sum(axis=0)
+                top = total >= np.quantile(total, 1 - JAW_TOP_PIXELS)
+                curve = diff[:, top].mean(axis=1)
+                curves.append(curve / (curve.mean() + 1e-12))
+            if len(curves) < JAW_MIN_EVENTS:
+                self.add_result(ValidationLevel.INFO, category,
+                                f"Jaw {kind} response not measured: {len(curves)} events decoded")
+                continue
+            curves = np.array(curves)
+
+            def peak(c):
+                smooth = np.convolve(c.mean(axis=0), np.ones(3) / 3, mode="same")
+                return float(times[window][np.argmax(smooth[window])])
+
+            t = peak(curves)
+            boot = [peak(curves[rng.integers(0, len(curves), len(curves))]) for _ in range(JAW_BOOTSTRAP)]
+            lo, hi = np.percentile(boot, [2.5, 97.5])
+            message = (f"Jaw {kind} response peaks {t:+.3f} s after the command "
+                       f"(95 % interval {lo:+.3f} to {hi:+.3f} s, {len(curves)} events)")
+            edge = times[window][[0, -1]]
+            if hi - lo > JAW_MAX_INTERVAL or t in edge or lo in edge or hi in edge:
+                # No clean peak (seen for closing commands on teleoperated scenes): decides nothing.
+                # A maximum on the window's edge is the edge of a rising or falling slope, not a peak.
+                why = (f"interval wider than {JAW_MAX_INTERVAL} s" if hi - lo > JAW_MAX_INTERVAL
+                       else f"maximum on the edge of the ±{JAW_PEAK_WINDOW_S} s window")
+                self.add_result(ValidationLevel.INFO, category,
+                                message + f": no clean peak ({why}), not judged")
+            elif JAW_PASS[0] <= t <= JAW_PASS[1]:
+                self.add_result(ValidationLevel.SUCCESS, category, message)
+            elif t <= JAW_FAIL_AT_OR_BEFORE:
+                self.add_result(ValidationLevel.ERROR, category, message + ": the image changes at or before "
+                                "the command, so frames and commands are not paired in time")
+            else:
+                self.add_result(ValidationLevel.WARNING, category,
+                                message + f" (expected {JAW_PASS[0]:+.3f} to {JAW_PASS[1]:+.3f} s)")
+
+    # ------------------------------------------------------------------
+    # Checks from the Open-H-Hospital data recommendations
+    # ------------------------------------------------------------------
+
+    def validate_capture_clocks(self):
+        """Raw capture clocks: presence, monotonicity, gaps, offsets between
+        streams, repeated frames (recommendations section 1)."""
+        import pyarrow.parquet as pq
+
+        category = "Capture Clocks"
+        fps = self._fps()
+        files = sorted((self.dataset_path / "data").glob("chunk-*/file-*.parquet"))
+        if not files or fps is None:
+            return
+        columns = list(pq.read_schema(files[0]).names)
+        stamps = [c for c in columns if c.endswith("_ns") and "stamp" in c.lower()]
+        repeats = [c for c in columns if "repeated" in c.lower()]
+        if "observation.meta.host_stamp_ns" not in columns:
+            self.add_result(
+                ValidationLevel.WARNING, category,
+                "Raw capture clock 'observation.meta.host_stamp_ns' not found",
+                "Preserve the acquisition clock of the reference (video) stream as int64 Unix-epoch "
+                "nanoseconds, plus observation.meta.<stream>_stamp_ns per additionally resampled stream",
+            )
+        if not stamps:
+            return
+        reference = ("observation.meta.host_stamp_ns" if "observation.meta.host_stamp_ns" in stamps
+                     else next((s for s in stamps if "video" in s.lower()), stamps[0]))
+        df = self._frames(stamps + repeats)
+        frame = 1.0 / fps
+        values = {}
+        for s in stamps:
+            column = df[s]
+            first = column.iloc[0] if len(column) else 0
+            if column.dtype == object and isinstance(first, (list, tuple, np.ndarray)):
+                inner = np.asarray(first)  # shape-[1] features can be stored as one-element lists
+                if np.issubdtype(inner.dtype, np.integer):
+                    values[s] = np.array([int(np.asarray(v).reshape(-1)[0]) for v in column], dtype=np.int64)
+                    continue
+            if np.issubdtype(column.dtype, np.integer):
+                values[s] = column.to_numpy().astype(np.int64)
+            else:
+                self.add_result(ValidationLevel.WARNING, category,
+                                f"'{s}' is {column.dtype}, expected int64 nanoseconds (float loses precision)")
+                values[s] = self._stack(column)[:, 0]
+        episodes = df["episode_index"].to_numpy() if "episode_index" in df else np.zeros(len(df))
+        boundary = np.r_[True, episodes[1:] != episodes[:-1]]
+
+        for s, v in values.items():
+            step = np.diff(v) / 1e9
+            step = step[~boundary[1:]]
+            if not len(step):
+                continue
+            backwards, repeated = int((step < 0).sum()), int((step == 0).sum())
+            gaps = int((step > 2.5 * frame).sum())
+            text = (f"'{s}': step min {step.min():.4f} / median {np.median(step):.4f} / max {step.max():.4f} s; "
+                    f"{backwards} backward, {repeated} repeated, {gaps} gap(s) > 2.5 frames")
+            if backwards:
+                self.add_result(ValidationLevel.ERROR, category, text + " — the clock jumps backwards")
+            elif gaps or (s == reference and repeated):
+                self.add_result(ValidationLevel.WARNING, category, text)
+            else:
+                self.add_result(ValidationLevel.SUCCESS, category, text)
+
+        for s in stamps:
+            if s == reference:
+                continue
+            delta = (values[s] - values[reference]) / 1e9
+            text = (f"'{s}' minus '{reference}': min {delta.min():+.4f} / median {np.median(delta):+.4f} / "
+                    f"max {delta.max():+.4f} s")
+            if np.abs(delta).max() <= frame + 1e-9:
+                self.add_result(ValidationLevel.SUCCESS, category, text + " (within one frame on every row)")
+            else:
+                bad = int((np.abs(delta) > frame + 1e-9).sum())
+                self.add_result(ValidationLevel.ERROR, category,
+                                text + f": {bad} row(s) differ by more than one frame ({frame:.4f} s)",
+                                "Each row's streams must be captured within one frame of each other")
+
+        for r in repeats:
+            share = float((self._stack(df[r])[:, 0] > 0.5).mean())
+            level = ValidationLevel.SUCCESS if share < 0.001 else ValidationLevel.ERROR
+            self.add_result(level, category, f"'{r}': {share:.3%} of rows are repeated frames (limit 0.1 %)")
+
+        videos = self._video_features()
+        if len(videos) > 1 and len(stamps) == 1:
+            self.add_result(ValidationLevel.INFO, category,
+                            f"{len(videos)} cameras but one capture clock: consider "
+                            "observation.meta.<camera>_stamp_ns per camera")
+
+    def validate_calibration(self):
+        """Camera intrinsics / extrinsics and robot description."""
+        category = "Calibration"
+        features = self._info().get("features", {})
+        cameras = [k for k, v in features.items()
+                   if k.startswith(self.RECOMMENDED_IMAGE_PREFIX) and isinstance(v, dict)
+                   and v.get("dtype") in ("video", "image")]
+        calib_dir = self.dataset_path / "meta" / "calibration"
+        intrinsics_path = calib_dir / "camera_intrinsics.json"
+        if cameras and not intrinsics_path.exists():
+            other = [p.relative_to(self.dataset_path).as_posix() for p in (self.dataset_path / "meta").glob("*calib*")
+                     if p.is_file()]
+            self.add_result(ValidationLevel.WARNING, category,
+                            "No camera intrinsics at meta/calibration/camera_intrinsics.json"
+                            + (f" (found {', '.join(other)}: convert it to the Open-H format)" if other else ""),
+                            "Needed for depth, 3D reconstruction and undistortion; see README 'Camera Intrinsics'")
+        elif cameras:
+            try:
+                with open(intrinsics_path, encoding="utf-8") as f:
+                    intrinsics = json.load(f)
+            except (OSError, json.JSONDecodeError) as e:
+                self.add_result(ValidationLevel.ERROR, category, f"Unreadable camera_intrinsics.json: {e}")
+                intrinsics = {}
+            for cam in cameras:
+                entry = intrinsics.get(cam)
+                if not isinstance(entry, dict):
+                    self.add_result(ValidationLevel.WARNING, category, f"No intrinsics for '{cam}'")
+                    continue
+                missing = [k for k in ("fx", "fy", "cx", "cy", "width", "height", "distortion_model")
+                           if k not in entry]
+                if missing:
+                    self.add_result(ValidationLevel.WARNING, category,
+                                    f"Intrinsics of '{cam}' lack {', '.join(missing)}")
+                    continue
+                problems = []
+                shape = list(features[cam].get("shape", []))
+                if shape and not {int(entry["width"]), int(entry["height"])} <= {int(s) for s in shape}:
+                    problems.append(f"size {entry['width']}x{entry['height']} does not match feature shape {shape}")
+                if not (float(entry["fx"]) > 0 and float(entry["fy"]) > 0):
+                    problems.append("fx / fy not positive")
+                if not 0 < float(entry["cx"]) < float(entry["width"]) or not 0 < float(entry["cy"]) < float(entry["height"]):
+                    problems.append("principal point outside the image")
+                model = str(entry["distortion_model"]).lower()
+                coeffs = entry.get("distortion_coeffs", [])
+                expected = self.KNOWN_DISTORTION_MODELS.get(model)
+                if expected is None:
+                    self.add_result(ValidationLevel.INFO, category,
+                                    f"'{cam}': distortion model '{model}' is not a common name; document it in meta/README.md")
+                elif len(coeffs) not in (expected if isinstance(expected, tuple) else (expected,)):
+                    problems.append(f"{len(coeffs)} coefficients for model '{model}'")
+                if problems:
+                    self.add_result(ValidationLevel.WARNING, category, f"Intrinsics of '{cam}': " + "; ".join(problems))
+                else:
+                    self.add_result(ValidationLevel.SUCCESS, category, f"Intrinsics of '{cam}' complete ({model})")
+
+        extrinsics_path = calib_dir / "camera_extrinsics.json"
+        per_frame = [k for k in features if k.startswith("observation.meta.") and
+                     ("extrinsic" in k or "cali_mtx" in k)]
+        if extrinsics_path.exists():
+            try:
+                with open(extrinsics_path, encoding="utf-8") as f:
+                    extrinsics = json.load(f)
+                for cam, pose in extrinsics.items():
+                    pose = pose.get("pose", pose) if isinstance(pose, dict) else pose
+                    if not (isinstance(pose, list) and len(pose) == 7):
+                        self.add_result(ValidationLevel.WARNING, category,
+                                        f"Extrinsics of '{cam}' should be [tx_m, ty_m, tz_m, qx, qy, qz, qw]")
+                    elif abs(np.linalg.norm(pose[3:]) - 1) > 0.01:
+                        self.add_result(ValidationLevel.WARNING, category,
+                                        f"Extrinsics of '{cam}': quaternion norm {np.linalg.norm(pose[3:]):.3f}, expected 1")
+                self.add_result(ValidationLevel.SUCCESS, category,
+                                f"Camera extrinsics provided for {len(extrinsics)} camera(s)")
+            except (OSError, json.JSONDecodeError, AttributeError, TypeError) as e:
+                self.add_result(ValidationLevel.WARNING, category, f"Unreadable camera_extrinsics.json: {e}")
+        elif per_frame:
+            self.add_result(ValidationLevel.SUCCESS, category, f"Per-frame camera extrinsics: {', '.join(per_frame)}")
+        elif len(cameras) > 1:
+            self.add_result(ValidationLevel.INFO, category,
+                            "No camera extrinsics: consider meta/calibration/camera_extrinsics.json "
+                            "(camera pose in the robot base frame)")
+
+        descriptions = [p for pattern in ("*.urdf", "*.usd", "*.usda", "*.usdz", "*.xacro", "*dh*.json")
+                        for p in (self.dataset_path / "meta").rglob(pattern)]
+        if descriptions:
+            self.add_result(ValidationLevel.SUCCESS, category,
+                            f"Robot description found: {', '.join(p.name for p in descriptions[:3])}")
+        else:
+            self.add_result(ValidationLevel.INFO, category,
+                            "No robot kinematic description (URDF, USD, DH parameters) under meta/; "
+                            "the RFP asks for one where a robot is involved")
+
+    def validate_state_action(self):
+        """Commanded vs measured motion, names, quaternions, control source,
+        mobile-base fields and command coverage."""
+        import re
+
+        category = "State & Action"
+        features = self._info().get("features", {})
+        names = {}
+        for key in ("action", "observation.state"):
+            if key not in features:
+                continue
+            names[key] = _feature_names(features[key])
+            shape = features[key].get("shape", [])
+            if not names[key]:
+                self.add_result(ValidationLevel.WARNING, category,
+                                f"'{key}' has no per-dimension names: document each dimension with units and frame")
+            elif shape and int(np.prod(shape)) != len(names[key]):
+                self.add_result(ValidationLevel.WARNING, category,
+                                f"'{key}' has {len(names[key])} names for shape {shape}")
+        if "action" not in features:
+            return
+        source_key = self._feature_alias("observation.meta.action_source", "action_source")
+        velocity_key = self._feature_alias("observation.meta.base_velocity", "observation.velocity")
+        wanted = ["action", "observation.state", source_key, velocity_key]
+        df = self._frames([w for w in wanted if w])
+        if "action" not in df.columns or not len(df):
+            return
+        action = self._stack(df["action"])
+        if source_key and source_key != "observation.meta.action_source":
+            self.add_result(ValidationLevel.INFO, category,
+                            f"Control source stored as '{source_key}'; the Open-H name is 'observation.meta.action_source'")
+        if velocity_key and velocity_key != "observation.meta.base_velocity":
+            self.add_result(ValidationLevel.INFO, category,
+                            f"Measured velocity stored as '{velocity_key}'; the Open-H name is 'observation.meta.base_velocity'")
+        for key in ("action", "observation.state", velocity_key):
+            if key and key in df.columns:
+                values = self._stack(df[key])
+                bad = ~np.isfinite(values)
+                if bad.any():
+                    rows = float(bad.any(axis=1).mean())
+                    dims = [(names.get(key) or _feature_names(features.get(key)) or [str(i) for i in range(values.shape[1])])[i]
+                            for i in np.flatnonzero(bad.any(axis=0))]
+                    self.add_result(ValidationLevel.WARNING, category,
+                                    f"'{key}' has NaN/Inf in {rows:.1%} of rows (dimensions: {', '.join(map(str, dims[:6]))})",
+                                    "Fill or mark missing values explicitly; NaN breaks normalisation and training losses")
+
+        if "observation.state" in df.columns:
+            state = self._stack(df["observation.state"])
+            if state.shape == action.shape and np.allclose(state, action, atol=1e-9):
+                self.add_result(ValidationLevel.WARNING, category,
+                                "'action' is identical to 'observation.state' on every row",
+                                "Store the command as issued in 'action' and the measured state separately")
+            for key, data in (("action", action), ("observation.state", state)):
+                for q in self._quaternion_groups(names.get(key, [])):
+                    norm = np.linalg.norm(data[:, q], axis=1)
+                    bad = float((np.abs(norm - 1) > 0.01).mean())
+                    if bad > 0.01:
+                        self.add_result(ValidationLevel.WARNING, category,
+                                        f"'{key}' quaternion {[names[key][i] for i in q]}: {bad:.1%} of rows not unit length")
+
+        mobile = any(re.search(VELOCITY_NAME_RE, n.lower()) for n in names.get("action", []))
+        if source_key and source_key in df.columns:
+            raw = df[source_key]
+            raw = raw.map(lambda v: v[0] if isinstance(v, (list, tuple, np.ndarray)) and len(v) else v)
+            values, counts = np.unique(raw.astype(str), return_counts=True)
+            shares = ", ".join(f"{v}: {c / counts.sum():.1%}" for v, c in zip(values, counts))
+            self.add_result(ValidationLevel.SUCCESS, category, f"Per-frame control source present ({shares})")
+        else:
+            self.add_result(ValidationLevel.WARNING, category,
+                            "No per-frame control source 'observation.meta.action_source' "
+                            "(manual / autonomous / overridden)",
+                            "Handovers and interventions inside an episode are among the most valuable moments")
+
+        if not mobile:
+            return
+        missing = [f"{k} ({v})" for k, v in self.MOBILE_RECOMMENDED_FEATURES.items()
+                   if k not in features and not (k == "observation.meta.base_velocity" and velocity_key)]
+        if missing:
+            self.add_result(ValidationLevel.INFO, category,
+                            "Mobile base: recommended per-frame fields missing: " + "; ".join(missing))
+        columns = {axis: next((i for i, n in enumerate(names["action"]) if re.search(pattern, n.lower())), None)
+                   for axis, pattern in (("forward", r"(^|_)(vx|v_x|linear_x|cmd_forward|forward)(_|$)"),
+                                         ("lateral", r"(^|_)(vy|v_y|linear_y|cmd_lateral|lateral)(_|$)"),
+                                         ("yaw", r"(^|_)(wz|w_z|angular_z|cmd_yaw|yaw_rate|yaw)(_|$)"))}
+        zero = np.zeros(len(action))
+        vx = action[:, columns["forward"]] if columns["forward"] is not None else zero
+        vy = action[:, columns["lateral"]] if columns["lateral"] is not None else zero
+        wz = action[:, columns["yaw"]] if columns["yaw"] is not None else zero
+        lin, ang = 0.05, 0.05
+        idle = (np.abs(vx) < lin) & (np.abs(vy) < lin) & (np.abs(wz) < ang)
+        turn = ~idle & (np.abs(vx) < lin) & (np.abs(vy) < lin)
+        lateral = ~idle & ~turn & (np.abs(vy) > np.abs(vx))
+        forward = ~idle & ~turn & ~lateral & (vx > 0)
+        reverse = ~idle & ~turn & ~lateral & (vx < 0)
+        shares = {"idle": idle, "forward": forward, "reverse": reverse, "lateral": lateral, "turn in place": turn}
+        text = ", ".join(f"{k} {v.mean():.1%}" for k, v in shares.items())
+        level = ValidationLevel.WARNING if idle.mean() > 0.8 else ValidationLevel.INFO
+        self.add_result(level, category, f"Command coverage (|v| < {lin} m/s, |w| < {ang} rad/s = idle): {text}",
+                        "Rare manoeuvres (reversing, lateral, turning in place) limit what a model can learn")
+
+        if velocity_key and velocity_key in df.columns:
+            measured = self._stack(df[velocity_key])
+            finite = np.isfinite(measured).all(axis=1) & np.isfinite(vx)
+            if columns["forward"] is not None and finite.sum() > 10 and vx[finite].std() > 0 and measured[finite, 0].std() > 0:
+                corr = float(np.corrcoef(vx[finite], measured[finite, 0])[0, 1])
+                level = ValidationLevel.SUCCESS if corr > 0.3 else ValidationLevel.WARNING
+                self.add_result(level, category,
+                                f"Forward command vs measured forward velocity: correlation {corr:+.2f}",
+                                None if corr > 0.3 else "Check signs, units and frames of action and base_velocity")
+            fps = self._fps() or 1.0
+            settle = round(fps)
+            still = idle.copy()
+            run = np.zeros(len(still), dtype=int)
+            for i in range(len(still)):  # rows idle for at least one second
+                run[i] = run[i - 1] + 1 if still[i] and i else int(still[i])
+            settled = (run > settle) & finite
+            if settled.sum() >= settle:
+                speed = float(np.median(np.linalg.norm(measured[settled][:, :2], axis=1)))
+                level = ValidationLevel.SUCCESS if speed < 0.05 else ValidationLevel.WARNING
+                self.add_result(level, category,
+                                f"Measured speed during zero commands (after 1 s): median {speed:.3f} m/s")
+
+    @staticmethod
+    def _quaternion_groups(names: List[str]) -> List[List[int]]:
+        index = {n: i for i, n in enumerate(names)}
+        groups = []
+        for n in names:
+            tokens = n.split("_")
+            for t, token in enumerate(tokens):
+                if token.lower() == "qx":
+                    group = []
+                    for c in ("qx", "qy", "qz", "qw"):
+                        swapped = list(tokens)
+                        swapped[t] = c
+                        group.append(index.get("_".join(swapped)))
+                    if None not in group:
+                        groups.append(group)
+        return groups
+
+    def validate_privacy(self):
+        """Anonymisation masks (recommendations, section 8)."""
+        category = "Anonymization"
+        features = self._info().get("features", {})
+        masks_dir = self.dataset_path / "meta" / "anonymization"
+        mask_files = [p for p in masks_dir.rglob("*") if p.is_file()] if masks_dir.is_dir() else []
+        boxes = [k for k in features if "blur_regions" in k]
+        readme = self.dataset_path / "meta" / "README.md"
+        text = readme.read_text(encoding="utf-8", errors="ignore").lower() if readme.exists() else ""
+        mentions = any(w in text for w in ("blur", "anonymi", "de-identif", "deidentif", "pixelat", "inpaint", "redact"))
+        if mask_files:
+            episodes = self._episodes()
+            count = len(episodes) if episodes is not None else None
+            self.add_result(ValidationLevel.SUCCESS, category,
+                            f"Anonymization masks provided: {len(mask_files)} file(s) in meta/anonymization/"
+                            + (f" for {count} episodes" if count else ""))
+        elif boxes:
+            self.add_result(ValidationLevel.INFO, category,
+                            f"Anonymized regions given as boxes ({', '.join(boxes[:2])}), not pixel masks",
+                            "Exact per-frame masks let users exclude changed pixels from training losses and metrics")
+        elif mentions:
+            self.add_result(ValidationLevel.WARNING, category,
+                            "README mentions anonymization but no per-frame masks are shipped",
+                            "Store a binary mask per frame and camera (e.g. meta/anonymization/<episode>.npz) "
+                            "plus the method; otherwise models learn the blur as part of the scene")
+        else:
+            self.add_result(ValidationLevel.INFO, category,
+                            "If any frames were anonymized, ship the per-frame masks (meta/anonymization/)")
+
+    def validate_episode_structure(self):
+        """Episode lengths, sub-task text, tiers, side files, template leftovers."""
+        import re
+
+        category = "Episodes & Documentation"
+        features = self._info().get("features", {})
+        episodes, fps = self._episodes(), self._fps()
+        if episodes is not None and fps and "length" in episodes:
+            durations = episodes["length"].to_numpy() / fps
+            self.add_result(ValidationLevel.INFO, category,
+                            f"{len(durations)} episodes, {durations.sum() / 3600:.2f} h, "
+                            f"median {np.median(durations):.1f} s, longest {durations.max():.1f} s")
+            if len(durations) >= 20 and np.median(durations) < 10:
+                self.add_result(ValidationLevel.INFO, category,
+                                "Most episodes are under 10 s: continuous runs with labelled sub-tasks "
+                                "keep context that pre-cut clips lose")
+        if "instruction.text" in features:
+            self.add_result(ValidationLevel.SUCCESS, category, "Time-aligned sub-task text (instruction.text) present")
+        else:
+            self.add_result(ValidationLevel.INFO, category,
+                            "No time-aligned sub-task text: consider 'instruction.text' (RFP: time-aligned narration)")
+        readme = self.dataset_path / "meta" / "README.md"
+        if readme.exists():
+            text = readme.read_text(encoding="utf-8", errors="ignore")
+            if not re.search(r"simulat|staged|real[- ]world|clinical", text, re.IGNORECASE):
+                self.add_result(ValidationLevel.INFO, category,
+                                "README does not state the collection tier (real world / staged / simulation)")
+            leftovers = re.findall(r"\[(?:Dataset Name|Number|YYYY-MM-DD|Name1[^\]]*|Your [^\]]+|e\.g\.,[^\]]*)\]", text)
+            if leftovers:
+                self.add_result(ValidationLevel.WARNING, category,
+                                f"README still contains {len(leftovers)} template placeholder(s), e.g. {leftovers[0]}")
+        side = [d for d in ("raw", "scene", "anonymization") if (self.dataset_path / "meta" / d).is_dir()]
+        if side:
+            self.add_result(ValidationLevel.INFO, category, f"Side files present: meta/{', meta/'.join(side)}")
+
     def run_validation(self) -> ValidationReport:
         """Run all validation checks"""
         print(f"\n{'='*60}")
@@ -1214,6 +2349,26 @@ class OpenHDatasetValidator:
 
         print("⏱️ Validating synchronization...")
         self.validate_data_synchronization()
+
+        checks = [
+            ("🕰️ Validating capture clocks...", self.validate_capture_clocks),
+            ("📷 Validating calibration...", self.validate_calibration),
+            ("🎮 Validating state and action...", self.validate_state_action),
+            ("🕶️ Validating anonymization...", self.validate_privacy),
+            ("🗂️ Validating episodes and documentation...", self.validate_episode_structure),
+            ("🎞️ Measuring video-command lag (decodes video; may take minutes)...",
+             self.validate_video_command_sync),
+        ]
+        for label, check in checks:
+            print(label)
+            try:
+                check()
+            except Exception as e:  # one failing check must not stop the others
+                self.add_result(
+                    ValidationLevel.WARNING,
+                    "Validator",
+                    f"{check.__name__} could not run: {type(e).__name__}: {e}",
+                )
 
         print("🤖 Validating LeRobot compatibility...")
         self.validate_lerobot_compatibility()
@@ -1321,12 +2476,53 @@ Examples:
         help="Enable verbose output showing all validation results",
     )
 
+    def band(text: str) -> tuple:
+        low, high = (float(v) for v in text.split(","))
+        return (low, high)
+
+    sync = parser.add_argument_group(
+        "video-command lag check",
+        "Measures the offset between image motion and command motion by decoding the video. "
+        "Default bands span recordings known to be in step; systems with another "
+        "known delay may set their own.",
+    )
+    sync.add_argument("--skip-sync-check", action="store_true",
+                      help="Do not measure the video-command lag (no video decoding)")
+    sync.add_argument("--skip-jaw-check", action="store_true",
+                      help="Do not measure the image response around gripper commands")
+    sync.add_argument("--lag-camera", default=None,
+                      help="Camera feature to measure on (default: first video feature)")
+    sync.add_argument("--lag-max-segments", type=int, default=300,
+                      help="At most this many segments are decoded, spread evenly (default 300)")
+    sync.add_argument("--jaw-max-events", type=int, default=200,
+                      help="At most this many gripper events per kind are decoded (default 200)")
+    sync.add_argument("--lag-median-pass", type=band, default=LAG_MEDIAN_PASS, metavar="LOW,HIGH",
+                      help=f"Pass band of the median lag in s (default {LAG_MEDIAN_PASS[0]},{LAG_MEDIAN_PASS[1]})")
+    sync.add_argument("--lag-median-warn", type=band, default=LAG_MEDIAN_WARN, metavar="LOW,HIGH",
+                      help=f"Warn band of the median lag in s (default {LAG_MEDIAN_WARN[0]},{LAG_MEDIAN_WARN[1]})")
+    sync.add_argument("--lag-segment-band", type=band, default=LAG_SEGMENT_BAND, metavar="LOW,HIGH",
+                      help=f"Band for single clear segments in s (default {LAG_SEGMENT_BAND[0]},{LAG_SEGMENT_BAND[1]})")
+    sync.add_argument("--lag-json", type=Path, default=None,
+                      help="Write every lag reading to this JSON file")
+
     args = parser.parse_args()
 
     try:
         # Create and run validator
         validator = OpenHDatasetValidator(
-            dataset_path=args.dataset_path, verbose=args.verbose
+            dataset_path=args.dataset_path,
+            verbose=args.verbose,
+            sync_options={
+                "enabled": not args.skip_sync_check,
+                "jaw": not args.skip_jaw_check,
+                "camera": args.lag_camera,
+                "max_segments": args.lag_max_segments,
+                "jaw_max_events": args.jaw_max_events,
+                "median_pass": args.lag_median_pass,
+                "median_warn": args.lag_median_warn,
+                "segment_band": args.lag_segment_band,
+                "json_out": args.lag_json,
+            },
         )
 
         # Run validation

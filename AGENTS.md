@@ -36,8 +36,6 @@ Participation is organized into two tracks (RFP Sections 1 and 4); a team may pr
 
 Track A: **real world** (actual hospital operations), **staged** (physical robots in a laboratory or mock hospital), **simulation** (virtual hospital environments). Track B: **clinical** (working hospital hours, with IRB or ethics oversight), **staged**, **simulation**. The minimum hours per tier are in the RFP tables (Track A under the heading numbered 4.3, Track B under 4.2). READ the numbers from the RFP at need, never duplicate its tables (they would go stale). The RFP is a PDF; extract its text first (see "Reading the RFP" below).
 
-Known defects of the RFP text (v2), mostly inherited from the Open-H-Embodiment RFP (do not repeat them, and do not edit the PDF): one sentence gives the preference order "clinical, in-vivo, ex-vivo, phantom or table-top, simulation" and speaks of relative weights, but the tier tables that follow are what applies; the section numbers run 4.1, 4.3, 4.2, 4.5; the stream list mentions ultrasound and surgical video; the proposal requirements speak of annotation types and labels per type for Track B; and the timeline gives the proposal deadline as "Jan 31, 2026", which should read 2027 (as announced in `README.md`, "Updates"). The submission form is linked in the RFP and in `README.md`; the different short links all lead to the same form.
-
 ## Kinematics Policy
 
 - Robots with a manipulator: native Cartesian end-effector kinematics are REQUIRED (RFP); joint-space kinematics are optional and auxiliary.
@@ -98,7 +96,7 @@ Use the `dataset-conversion` skill (`.claude/skills/dataset-conversion/SKILL.md`
 
 ## The RFP Is Read-Only
 
-`assets/Open-H-Hospital-RFP-v2.docx.pdf` is the verbatim RFP (v2; the superseded v1 is in `assets/older/`) and the authority for tracks, tier minimums, the timeline and proposal requirements. Agents must not modify, replace, or re-export it, even to fix the defects listed under "Collection-Tier Vocabulary": report them to the maintainers instead. If other documents need numbers that live in the RFP, link to the RFP and do not copy them.
+`assets/Open-H-Hospital-RFP-v2.docx.pdf` is the verbatim RFP (v2; the superseded v1 is in `assets/older/`) and the authority for tracks, tier minimums, the timeline and proposal requirements. Agents must not modify, replace, or re-export it; report errors in it to the maintainers. If other documents need numbers that live in the RFP, link to the RFP and do not copy them.
 
 ### Reading the RFP
 

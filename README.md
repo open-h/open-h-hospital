@@ -306,11 +306,13 @@ DRAFT tiers, to be agreed. For data meant to support a 3D model of the venue (fo
 ```
 meta/maps/<segment>/map_3d.pcd      # REQUIRED: 3D point-cloud map (.pcd / .ply / .las / .laz / .e57), same world frame as observation.pose
 meta/maps/<segment>/map_2d.png      # recommended: 2D occupancy map
-meta/maps/<segment>/map_2d.yaml     #   resolution (m per pixel) and origin
+meta/maps/<segment>/map_2d.yaml     #   resolution (m per pixel) and origin (map_2d_metadata.json is accepted too)
 meta/maps/segments.json             # recommended: which pose frames belong to which segment (e.g. one per floor); elevator / unmappable stretches marked
 meta/lidar_scans/                   # recommended: raw per-scan point clouds with timestamps (about every 0.1 s)
 meta/people/                        # optional: person masks, tracks or 3D boxes
 ```
+
+These files must be inside the dataset root, at the paths above: the root is what LeRobot loads and what is uploaded. Folders beside the root (for example `maps/` or `lidar_sidecar/` next to it) do not count; the validator reports the item as missing and names the folder it found, so it can be moved.
 
 Also required for a venue model: RGB video, per-frame pose in the map frame (`observation.pose`: x, y, z, qx, qy, qz, qw), camera intrinsics and the mounting transforms of cameras and LiDAR relative to the pose origin. Recommended: three or more cameras, measured calibration with its error, `observation.meta.host_stamp_ns`, IMU, measured velocity and anonymization masks. The validator reports each item as present or missing (`validate_world_model_inputs`); missing required items are warnings, never errors. The map cannot be recovered reliably from video and poses alone, which is why it is required.
 

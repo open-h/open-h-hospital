@@ -1659,7 +1659,9 @@ class OpenHDatasetValidator:
         min_rows = round(LAG_MIN_SEGMENT_FACTOR * LAG_MAX_S * fps)
         min_active = round(LAG_MIN_ACTIVE_S * fps)
         lengths = df.groupby("episode_index").size()
-        long_mode = float(np.median(lengths)) / fps >= 2 * LAG_SEGMENT_S
+        # Sets of short episodes are read once per episode. With fewer than 3 episodes that
+        # can never give the 3 readings a verdict needs, so such datasets are cut into segments.
+        long_mode = float(np.median(lengths)) / fps >= 2 * LAG_SEGMENT_S or len(lengths) < 3
 
         # Command signals and the candidate segments
         signals, candidates, method, has_flags = {}, [], None, False
@@ -1741,7 +1743,9 @@ class OpenHDatasetValidator:
             )
         lags = np.array([r["lag"] for r in readings])
         corrs = np.array([r["corr"] for r in readings])
-        measurable_share = len(candidates) / total_segments if total_segments else 0.0
+        # A too-short piece (the tail of a recording) says nothing about the data: not counted
+        long_enough = total_segments - skipped["too short"]
+        measurable_share = len(candidates) / long_enough if long_enough else 0.0
         decoded_share = len(readings) / len(selected) if selected else 0.0
         coverage = measurable_share * decoded_share
         summary = (
@@ -1766,11 +1770,16 @@ class OpenHDatasetValidator:
                 self.add_result(ValidationLevel.WARNING, category, f"Could not write --lag-json: {e}")
 
         if len(readings) < 3 or coverage < 0.5:
+            reasons = []
+            if len(readings) < 3:
+                reasons.append(f"only {len(readings)} reading(s), at least 3 needed")
+            if coverage < 0.5:
+                reasons.append(f"only {coverage:.0%} of the {unit} that are long enough could be measured, "
+                               "at least half needed")
             self.add_result(
                 ValidationLevel.WARNING,
                 category,
-                "Video-command lag INCONCLUSIVE: fewer than 3 readings or under half of all "
-                f"{unit} measurable ({coverage:.0%})",
+                "Video-command lag INCONCLUSIVE: " + "; ".join(reasons),
                 "The check needs active, varied command motion (at least 15 s per segment). "
                 "Record longer active stretches, or verify the pairing of frames and commands by hand.",
             )
@@ -1810,7 +1819,9 @@ class OpenHDatasetValidator:
                  "the offset is not constant across the dataset")
 
         if len(lags) >= 6:
-            third = len(lags) // 3
+            # Medians of the first and last third, each of at least 3 readings: with 2 the
+            # median is the mean, and one far-off reading reads as drift.
+            third = max(len(lags) // 3, 3)
             drift = float(np.median(lags[-third:]) - np.median(lags[:third]))
             where = "across the recording" if long_mode else "along the episode index"
             if abs(drift) <= LAG_DRIFT_PASS:
@@ -1819,7 +1830,8 @@ class OpenHDatasetValidator:
                 emit(ValidationLevel.WARNING, f"Lag drift {where}: {drift:+.3f} s (beyond ±{LAG_DRIFT_PASS} s)")
             else:
                 emit(ValidationLevel.ERROR, f"Lag drift {where}: {drift:+.3f} s (beyond ±{LAG_DRIFT_WARN} s): "
-                     "the clocks of video and commands drift apart")
+                     "the offset at the end differs from the offset at the start (e.g. the clocks of "
+                     "video and commands drift apart)")
 
         lo_s, hi_s = opts["segment_band"]
         strong = [r for r in readings if r["corr"] >= LAG_MIN_CORR]
@@ -2242,8 +2254,17 @@ class OpenHDatasetValidator:
 
         if not mobile:
             return
+        # The IMU also counts when stored elsewhere (a feature named *imu*, or imu_* dimensions
+        # of another feature such as observation.state), as in the venue-model check.
+        imu_elsewhere = sorted(k for k, v in features.items()
+                               if "imu" in k.lower() or any(str(n).lower().startswith("imu")
+                                                            for n in _feature_names(v)))
         missing = [f"{k} ({v})" for k, v in self.MOBILE_RECOMMENDED_FEATURES.items()
-                   if k not in features and not (k == "observation.meta.base_velocity" and velocity_key)]
+                   if k not in features and not (k == "observation.meta.base_velocity" and velocity_key)
+                   and not (k == "observation.meta.imu" and imu_elsewhere)]
+        if imu_elsewhere and "observation.meta.imu" not in features:
+            self.add_result(ValidationLevel.INFO, category,
+                            f"IMU stored in '{imu_elsewhere[0]}'; the Open-H name is 'observation.meta.imu'")
         if missing:
             self.add_result(ValidationLevel.INFO, category,
                             "Mobile base: recommended per-frame fields missing: " + "; ".join(missing))
@@ -2397,7 +2418,7 @@ class OpenHDatasetValidator:
          "in the same world frame as the poses (one per floor / segment). It cannot be recovered reliably from "
          "video and poses alone: hospital corridors are textureless and glassy",
          "the static scene (walls, heights) is built from it; its per-frame render conditions the world model"),
-        ("recommended", "map_2d", "2D occupancy map at meta/maps/<segment>/map_2d.png with map_2d.yaml (resolution, origin)",
+        ("recommended", "map_2d", "2D occupancy map at meta/maps/<segment>/map_2d.png with map_2d.yaml or map_2d_metadata.json (resolution, origin)",
          "footprint of the static scene; navigation"),
         ("recommended", "raw_scans", "raw per-scan LiDAR point clouds with timestamps (about every 0.1 s) under meta/lidar_scans/",
          "locating moving people, which must not be baked into the static map"),
@@ -2447,12 +2468,45 @@ class OpenHDatasetValidator:
         #   meta/maps/<segment>/map_2d.png (+ map_2d.yaml)      2D occupancy map, resolution in the yaml
         #   meta/maps/segments.json                             pose segments -> segment, unmappable ones marked
         #   meta/lidar_scans/                                   raw per-scan clouds with timestamps
-        def search(directory, pattern):
-            base = meta / directory
-            return list(base.rglob(pattern)) if base.is_dir() else []
+        # Only the dataset root counts: it is what LeRobot loads and what is uploaded. Files found
+        # beside the root (a session bundle: <bundle>/<root>, <bundle>/maps, ...) do not pass; they
+        # are only named in the "Missing" line as a hint where to move them from.
+        beside = self.dataset_path.resolve().parent
 
-        geometry_files = [p for ext in ("map_3d.pcd", "map_3d.ply", "map_3d.las", "map_3d.laz", "map_3d.e57")
-                          for p in search("maps", ext)]
+        def find(base, pattern, limit=3):
+            hits = []
+            if base.is_dir():
+                for p in base.rglob(pattern):
+                    if p.is_file():
+                        hits.append(p)
+                        if len(hits) >= limit:
+                            break
+            return sorted(hits)
+
+        def search(directory, pattern, limit=3):
+            return [str(p.relative_to(meta)) for p in find(meta / directory, pattern, limit)]
+
+        def outside(directories, pattern):
+            for directory in directories:
+                hits = find(beside / directory, pattern, 1)
+                if hits:
+                    return "../" + str(hits[0].relative_to(beside))
+            return None
+
+        map_3d_names = ("map_3d.pcd", "map_3d.ply", "map_3d.las", "map_3d.laz", "map_3d.e57")
+        geometry_files = [p for ext in map_3d_names for p in search("maps", ext)]
+        maps_2d = search("maps", "map_2d.png")
+        # resolution and origin of a 2D map: map_2d.yaml (ROS map_server) or a JSON next to it
+        self._maps_2d_without_scale = [p for p in maps_2d if not any(
+            (meta / p).with_name(n).exists()
+            for n in ("map_2d.yaml", "map_2d.yml", "map_2d.json", "map_2d_metadata.json"))]
+        self._beside_root = {
+            "geometry_map": next((h for h in (outside(["maps"], n) for n in map_3d_names) if h), None),
+            "map_2d": outside(["maps"], "map_2d.png"),
+            "raw_scans": outside(["lidar_scans", "lidar_sidecar"], "*"),
+            "floor_segments": outside(["maps", "lidar_poses"], "segments.json"),
+            "people": outside(["people"], "*"),
+        }
         imu = feature_like("imu") or [k for k, n in names.items() if any(x.startswith("imu") for x in n)]
         measured = [c for c, v in calib.items() if isinstance(v, dict)
                     and (v.get("confidence") == "measured" or v.get("calibration_rms_px") is not None)]
@@ -2468,13 +2522,13 @@ class OpenHDatasetValidator:
                            else feature_like("extrinsic", "cali_mtx") or None),
             "multi_view": cams if len(cams) >= 3 else None,
             "calibration_quality": measured or None,
-            "geometry_map": [p.name for p in geometry_files[:3]] or None,
-            "map_2d": [str(p.relative_to(meta)) for p in search("maps", "map_2d.png")][:3] or None,
-            "raw_scans": ([str(p.relative_to(meta)) for p in search("lidar_scans", "*") if p.is_file()][:1]
+            "geometry_map": geometry_files[:3] or None,
+            "map_2d": maps_2d or None,
+            "raw_scans": (search("lidar_scans", "*", 1)
                           or feature_like("lidar_scan", "pointcloud", "point_cloud") or None),
-            "floor_segments": ["meta/maps/segments.json"] if (meta / "maps" / "segments.json").exists() else None,
+            "floor_segments": ["meta/maps/segments.json"] if (meta / "maps" / "segments.json").is_file() else None,
             "capture_timing": feature_like("host_stamp_ns") or None,
-            "people": [str(p.relative_to(meta)) for p in search("people", "*") if p.is_file()][:1] or None,
+            "people": search("people", "*", 1) or None,
             "imu": imu or None,
             "velocity": feature_like("velocity", "odometry", "base_velocity") or None,
             "anonymization": (feature_like("blur_region", "mask") or
@@ -2545,9 +2599,17 @@ class OpenHDatasetValidator:
                      "optional": ValidationLevel.SUCCESS}[tier]
             if tier == "optional" and not self.verbose:
                 continue
+            hint = self._beside_root.get(key)
             self.add_result(level, category,
                             f"Missing [{tier}]: {what}" if tier != "optional" else f"Not provided [optional]: {what}",
-                            f"Why it matters: {why}")
+                            f"Why it matters: {why}"
+                            + (f". Found beside the dataset root ({hint}): that does not count, the files must "
+                               "be inside the root at the path named above" if hint else ""))
+        if self._maps_2d_without_scale:
+            self.add_result(ValidationLevel.INFO, category,
+                            "2D map without resolution and origin: " + ", ".join(self._maps_2d_without_scale),
+                            "Add map_2d.yaml (or map_2d_metadata.json) next to map_2d.png with the resolution "
+                            "in m per pixel and the origin; without them the map cannot be placed in the pose frame")
         self._check_pose_motion(category, found.get("pose"))
         total = {t: sum(1 for r in self.WORLD_MODEL_TIERS if r[0] == t) for t in missing}
         summary = ", ".join(f"{t}: {total[t] - len(missing[t])}/{total[t]}" for t in ("required", "recommended", "optional"))

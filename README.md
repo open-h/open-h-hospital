@@ -79,7 +79,7 @@ To maintain uniformity and compatibility within the project, all data should adh
 
 | Aspect | Guideline |
 | :---- | :---- |
-| **Hz (Suggested)** | ≥ 20 Hz |
+| **Hz (Suggested)** | ≥ 20 Hz recommended, ≥ 15 Hz acceptable |
 | **Resolution (Suggested)** | ≥ 480p |
 | **Label Granularity (Suggested)** | Task-level |
 | **Storage Format** | [LeRobot dataset format](https://huggingface.co/docs/lerobot/lerobot-dataset-v3) (v3.0) |
@@ -299,6 +299,21 @@ Store intrinsics as a calibration file at **`meta/calibration/camera_intrinsics.
 
 `fx`, `fy`, `cx`, `cy` are the OpenCV pinhole parameters in pixels; `distortion_model` names the model (for example `opencv_radtan` with coefficients `[k1, k2, p1, p2, k3]`, or `none` with an empty list for already-undistorted frames). A reference writer, `write_camera_intrinsics()`, is provided in [hdf5_to_lerobot.py](scripts/conversion/hdf5_to_lerobot.py); call it after `dataset.finalize()`.
 
+### Venue Maps (mobile robots that scan a venue)
+
+DRAFT tiers, to be agreed. For data meant to support a 3D model of the venue (for example a map-conditioned world model), ship the venue geometry inside the dataset under `meta/`:
+
+```
+meta/maps/<segment>/map_3d.pcd      # REQUIRED: 3D point-cloud map (.pcd / .ply / .las / .laz / .e57), same world frame as observation.pose
+meta/maps/<segment>/map_2d.png      # recommended: 2D occupancy map
+meta/maps/<segment>/map_2d.yaml     #   resolution (m per pixel) and origin
+meta/maps/segments.json             # recommended: which pose frames belong to which segment (e.g. one per floor); elevator / unmappable stretches marked
+meta/lidar_scans/                   # recommended: raw per-scan point clouds with timestamps (about every 0.1 s)
+meta/people/                        # optional: person masks, tracks or 3D boxes
+```
+
+Also required for a venue model: RGB video, per-frame pose in the map frame (`observation.pose`: x, y, z, qx, qy, qz, qw), camera intrinsics and the mounting transforms of cameras and LiDAR relative to the pose origin. Recommended: three or more cameras, measured calibration with its error, `observation.meta.host_stamp_ns`, IMU, measured velocity and anonymization masks. The validator reports each item as present or missing (`validate_world_model_inputs`); missing required items are warnings, never errors. The map cannot be recovered reliably from video and poses alone, which is why it is required.
+
 ## ✅ Best Practices
 
 Following these best practices will help ensure the highest quality of contributed data:
@@ -407,7 +422,7 @@ Before submitting your dataset, run the provided validation script to ensure com
 To run the validation script:
 
 ```bash
-python scripts/validation/validate_formatting.py /path/to/your/dataset          # add -v to see every check
+python scripts/validation/validate_dataset_submission.py /path/to/your/dataset          # add -v to see every check
 ```
 
 It reports ERROR (must fix), WARNING (should fix), INFO and SUCCESS, and exits with 1 if any error remains. Besides structure and metadata it checks:

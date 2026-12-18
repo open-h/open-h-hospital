@@ -19,7 +19,7 @@ Open-H-Hospital is an open, multi-institution dataset initiative for healthcare 
 | `scripts/synchronization/rosbag_parsing.py` | Extracts timestamped scalar signals from selected ROS1 bag topics. |
 | `scripts/synchronization/temp_cali.py` | Estimates the temporal offset between two periodic signals via sine-wave fitting. |
 | `scripts/synchronization/post_sync.py` | Applies per-topic time offsets and aligns multi-topic messages within a slop tolerance. |
-| `scripts/validation/validate_formatting.py` | Local compliance validator; the final check before a dataset is submitted. Includes the video-command lag check (see "Validation" below). |
+| `scripts/validation/validate_dataset_submission.py` | Local compliance validator; the final check before a dataset is submitted. Includes the video-command lag check (see "Validation" below). |
 | `environment.yml` | Pinned conda environment (Python 3.12, `lerobot[dataset]==0.6.0`) for the conversion scripts. |
 | `index.html` + `assets/static/` | GitHub Pages dataset explorer for the v1 release (open-h.github.io/open-h-embodiment). |
 | `ruff.toml` | Lint configuration for the scripts (`ruff check scripts/`). |
@@ -56,16 +56,17 @@ Keep these names identical across the README, template, converters, and validato
 - Camera intrinsics: Store as a file: `meta/calibration/camera_intrinsics.json` (keyed by camera feature name: OpenCV pinhole `fx`/`fy`/`cx`/`cy`, resolution, distortion model and coefficients). The clean split: static, dataset-level calibration lives in `meta/calibration/` files; per-frame signals stay as `observation.meta.*` features. Encouraged for calibrated optical cameras. Reference writer: `write_camera_intrinsics()` in `scripts/conversion/hdf5_to_lerobot.py`.
 - Timestep-level language: `instruction.text`.
 - Ground-truth capture clocks: `observation.meta.host_stamp_ns` for the reference (video) stream, plus `observation.meta.<stream>_stamp_ns` (e.g., `observation.meta.kinematics_stamp_ns`) for each additional stream captured at its own rate and resampled onto the frame timeline (all int64, Unix-epoch nanoseconds, one per frame). LeRobot's canonical `timestamp` column is always the frame timeline (`frame_index / fps`; the library does not accept explicit per-frame timestamps), so raw hardware stamps are preserved losslessly in these pass-through features. Streams must be captured or resampled at a fixed rate; when resampling to the frame timeline, choose the method by field type: linear interpolation for continuous or positional fields, spherical linear interpolation (Slerp) for quaternion orientation, and zeroth-order hold for categorical or slowly-changing metadata.
-- Quality bars (suggested): >= 20 Hz, >= 480p, MP4 video encoding, synchronization tolerance recorded via `tolerance_s` (typical 0.1 s).
+- Quality bars (suggested): >= 15 Hz minimum (a warning below it), >= 20 Hz recommended, >= 480p, MP4 video encoding, synchronization tolerance recorded via `tolerance_s` (typical 0.1 s).
 
 ## Validation
 
-`scripts/validation/validate_formatting.py <dataset> [-v] [--lag-json out.json]` runs locally (Python 3.12, `lerobot[dataset]==0.6.0`, plus `av`, `opencv-python`, `pandas`, `pyarrow`). It prints ERROR (must fix), WARNING (should fix), INFO and SUCCESS lines and exits 1 if any ERROR remains. Checks, in run order:
+`scripts/validation/validate_dataset_submission.py <dataset> [-v] [--lag-json out.json]` runs locally (Python 3.12, `lerobot[dataset]==0.6.0`, plus `av`, `opencv-python`, `pandas`, `pyarrow`). It prints ERROR (must fix), WARNING (should fix), INFO and SUCCESS lines and exits 1 if any ERROR remains. Checks, in run order:
 
 - LeRobot v3.0 structure, metadata files, `meta/README.md`, `info.json` (fps, splits incl. `recovery` / `failure`, features, resolution), videos, episodes, the `timestamp` column, synchronization documentation.
 - Capture clocks: `observation.meta.host_stamp_ns` present; every `*_stamp_ns` column only increases, no gaps above 2.5 frames, each stream within one frame of the reference stream, repeated-frame flags below 0.1 %.
 - Calibration: `meta/calibration/camera_intrinsics.json` complete and plausible per camera (size, principal point, coefficient count for the named distortion model, incl. fisheye), extrinsics, robot description (URDF / USD / DH) under `meta/`.
 - State and action: per-dimension names, `action` not a copy of `observation.state`, NaN / Inf, unit quaternions, per-frame control source `observation.meta.action_source`; for velocity-commanded mobile bases also the recommended `observation.meta.*` fields, a command-coverage histogram and agreement of commanded and measured velocity.
+- Venue-model data tiers (`meta/maps/<segment>/map_3d.*` required, 2D map, raw scans, segments, timing and more recommended; README "Venue Maps"), plus pose quality (finite, unit quaternions, robot actually moved). Warnings only.
 - Anonymization masks (`meta/anonymization/`), episode lengths, `instruction.text`, collection tier and leftover template placeholders in `meta/README.md`.
 - **Video-command lag** (below), then loading through LeRobot.
 
@@ -83,7 +84,7 @@ Velocity commands (mobile bases) and other action layouts are measured but not j
 
 ### Review a submission
 
-Use the `submission-review` skill (`.claude/skills/submission-review/SKILL.md`). In short: run `scripts/validation/validate_formatting.py` on the dataset, check every required metadata item against the RFP, verify Cartesian end-effector kinematics in `action` / `observation.state`, compute hours of synchronized data, and produce a structured review with a verdict and concrete fixes. Treat a failed or INCONCLUSIVE video-command lag as a finding of its own: ask for the pairing to be fixed or verified (e.g. by stepping through a few command events frame by frame), never pass it on timestamps alone.
+Use the `submission-review` skill (`.claude/skills/submission-review/SKILL.md`). In short: run `scripts/validation/validate_dataset_submission.py` on the dataset, check every required metadata item against the RFP, verify Cartesian end-effector kinematics in `action` / `observation.state`, compute hours of synchronized data, and produce a structured review with a verdict and concrete fixes. Treat a failed or INCONCLUSIVE video-command lag as a finding of its own: ask for the pairing to be fixed or verified (e.g. by stepping through a few command events frame by frame), never pass it on timestamps alone.
 
 ### Help a contributor convert data
 

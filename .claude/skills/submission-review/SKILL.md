@@ -12,7 +12,7 @@ Review a contributed dataset against Open-H-Hospital v2 requirements. Submission
 ### 1. Run the validator
 
 ```bash
-python scripts/validation/validate_formatting.py <dataset_path> --verbose
+python scripts/validation/validate_dataset_submission.py <dataset_path> --verbose
 ```
 
 Capture the full report. Every ERROR must be resolved before acceptance; WARNINGs become fix items in the review.

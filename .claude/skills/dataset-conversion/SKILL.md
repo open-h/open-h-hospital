@@ -75,7 +75,7 @@ Fill out `templates/dataset_template.md` and place it as `README.md` inside the 
 ### 8. Validate and iterate
 
 ```bash
-python scripts/validation/validate_formatting.py <dataset_path> --verbose
+python scripts/validation/validate_dataset_submission.py <dataset_path> --verbose
 ```
 
 Fix every ERROR and rerun until the report is clean; address WARNINGs where practical.

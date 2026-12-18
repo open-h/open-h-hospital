@@ -19,7 +19,7 @@ Usage:
 The script performs comprehensive checks on:
 - Dataset structure and format compliance
 - Required features and naming conventions
-- Healthcare-specific metadata
+- Per-frame metadata (observation.meta.*)
 - Data quality metrics (fps, resolution, synchronization)
 - Recovery/failure example handling
 - Capture clocks (host_stamp_ns and per-stream stamps: monotonic, gaps,
@@ -350,11 +350,13 @@ class OpenHDatasetValidator:
     RECOMMENDED_FPS = 20  # Below this (and at or above MIN_FPS): INFO only
     MIN_RESOLUTION = (480, 480)  # Minimum recommended resolution (height, width)
 
-    # Healthcare-specific metadata patterns
+    # Per-frame metadata patterns
     HEALTHCARE_META_PATTERNS = [
         "observation.meta.tool",
         "observation.meta.force",
-        "observation.meta.probe",
+        "observation.meta.executed_action",
+        "observation.meta.safety_event",
+        "observation.meta.imu",
         "observation.meta.action_source",
         "observation.meta.base_velocity",
         "observation.meta.attachment",
@@ -840,13 +842,13 @@ class OpenHDatasetValidator:
             self.add_result(
                 ValidationLevel.SUCCESS,
                 category,
-                f"Healthcare-specific metadata found: {', '.join(healthcare_features[:3])}",
+                f"Per-frame metadata found: {', '.join(healthcare_features[:3])}",
             )
         else:
             self.add_result(
                 ValidationLevel.INFO,
                 category,
-                "Consider adding healthcare-specific metadata (e.g., observation.meta.tool)",
+                "Consider adding per-frame metadata under observation.meta.* (e.g., observation.meta.action_source)",
             )
 
     def _validate_image_feature(self, feature_name: str, feature_info: Dict):

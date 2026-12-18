@@ -1,4 +1,4 @@
-name: open-h-embodiment
+name: open-h-hospital
 channels:
   - conda-forge
 dependencies:
@@ -7,7 +7,7 @@ dependencies:
   - pip
   - pip:
       - lerobot[dataset]==0.6.0
-      - tyro
-      - h5py
-      - zarr
+      - av
       - opencv-python-headless
+      - pandas
+      - pyarrow

@@ -1,5 +1,5 @@
 <!--
-Open-H-Hospital Dataset README Template (v2.0)
+Open-H-Hospital Dataset README Template (v1.0)
 Please fill out this template and include it as README.md in the ./meta directory of your LeRobot dataset.
 This file helps others understand the context and details of your contribution.
 -->
@@ -12,7 +12,7 @@ This file helps others understand the context and details of your contribution.
 
 *Provide a one-sentence summary of your dataset.*
 
-**Example:** *Teleoperated demonstrations of a da Vinci robot performing needle passing on a silicone phantom.*
+**Example:** *Teleoperated runs of a quadruped robot delivering specimen boxes between the wards and the laboratory of a working hospital.*
 
 ---
 
@@ -20,13 +20,14 @@ This file helps others understand the context and details of your contribution.
 
 *Briefly describe the purpose and content of this dataset. What key skills or scenarios does it demonstrate?*
 
-**Example:** *This dataset contains 2,500 trajectories of expert surgeons using the dVRK to perform surgical suturing tasks. It includes successful trials, failures, and recovery attempts to provide a robust dataset for training imitation learning policies.*
+**Example:** *This dataset contains 15 hours of an autonomous mobile robot delivering medications and supplies between departments, across three floors and two elevators, during normal hospital operations. It includes successful runs, failures, and recovery attempts (blocked corridors, closed doors) to provide a robust dataset for training navigation policies and world models.*
 
 | | |
 | :--- | :--- |
 | **Total Hours** | `[Number]` |
 | **Total Trajectories** | `[Number]` |
-| **Data Type** | `[ ] Clinical` `[ ] In-Vivo` `[ ] Ex-Vivo` `[ ] Phantom / Table-Top` `[ ] Simulation` |
+| **Track** | `[ ] Track A: Hospital Robotics Data` `[ ] Track B: Hospital Workflow Data` |
+| **Collection Tier** | `[ ] Real World` (actual hospital operations; "Clinical" in Track B) `[ ] Staged` (laboratory or mock hospital) `[ ] Simulation` |
 | **License** | OpenMDW-1.1 |
 | **Version** | `[e.g., 1.0]` |
 
@@ -38,17 +39,22 @@ This file helps others understand the context and details of your contribution.
 
 *Select the primary domain for this dataset.*
 
-- [ ] **Surgical Robotics**
-- [ ] **Ultrasound Robotics**
-- [ ] **Other Healthcare Robotics** (Please specify: `[Your Domain]`)
+- [ ] **Logistics & Delivery** (medications, supplies, lab specimens)
+- [ ] **Restocking, Material Handling & Room Turnover**
+- [ ] **Nursing Support** (patient transport, bedside support)
+- [ ] **Cleaning & Disinfection** (incl. waste handling)
+- [ ] **Mobile Radiology / X-ray Positioning**
+- [ ] **Hospital Workflow Video** (Track B)
+- [ ] **Other Hospital Robotics** (Please specify: `[Your Domain]`)
 
 ### Demonstrated Skills
 
 *List the primary skills or procedures demonstrated in this dataset.*
 
 ***Example:***
-- Needle-passing
-- Suture-tying
+- Corridor navigation and elevator rides
+- Door opening
+- Picking up and handing over a supply bin
 - ...
 
 ---
@@ -69,7 +75,7 @@ This file helps others understand the context and details of your contribution.
 | | Description |
 | :--- | :--- |
 | **Operator Count** | `[Number of unique people who collected data]` |
-| **Operator Skill Level** | `[ ] Expert (e.g., Surgeon, Sonographer)` <br> `[ ] Intermediate (e.g., Trained Researcher)` <br> `[ ] Novice (e.g., ML Researcher with minimal experience)` <br> `[ ] N/A` |
+| **Operator Skill Level** | `[ ] Expert (e.g., Trained Robot Operator, Clinical Staff)` <br> `[ ] Intermediate (e.g., Trained Researcher)` <br> `[ ] Novice (e.g., ML Researcher with minimal experience)` <br> `[ ] N/A` |
 | **Collection Period** | From `[YYYY-MM-DD]` to `[YYYY-MM-DD]` |
 
 ### Recovery Demonstrations
@@ -81,7 +87,7 @@ This file helps others understand the context and details of your contribution.
 
 **If yes, please briefly describe the recovery process:**
 
-*Example: For 250 demonstrations, demonstrations are initialized from a failed needle grasp position, the operator re-orients the robotic grippers and attempts to grasp the needle again from a different angle.*
+*Example: For 250 demonstrations, demonstrations are initialized from a failed grasp of a supply bin, the operator re-orients the gripper and attempts to grasp the bin again from a different angle.*
 
 ---
 
@@ -91,8 +97,9 @@ This file helps others understand the context and details of your contribution.
 
 - [ ] **Camera Position / Angle**
 - [ ] **Lighting Conditions**
-- [ ] **Target Object** (e.g., different phantom models, suture types)
-- [ ] **Spatial Layout** (e.g., placing the target suture needle in various locations)
+- [ ] **Target Object** (e.g., different supply bins, trays, carts, specimen containers)
+- [ ] **Spatial Layout** (e.g., different routes, floors, wards and room layouts)
+- [ ] **People and Traffic** (e.g., empty and busy corridors, shift changes)
 - [ ] **Robot Embodiment** (if multiple robots were used)
 - [ ] **Task Execution** (e.g., different techniques for the same task)
 - [ ] **Background / Scene**
@@ -100,7 +107,7 @@ This file helps others understand the context and details of your contribution.
 
 *If you checked any of the above please briefly elaborate below.*
 
-**Example:** We adjusted the room camera perspective every 100 demonstrations. The camera angle was varied by panning up and down by +/- 10 degrees, as well as manually adjusting the height of the camera mount by +/- 2 cm. Additionally, we varied the needle used by swapping out various curvatures, including 1/4, 3/8, 1/2, and 5/8.
+**Example:** We recorded on four days, at different times of day, on routes through three floors. Corridor traffic ranged from empty (early morning) to busy (shift change). The robot towed an empty cart on half of the runs and a loaded cart on the other half.
 
 ---
 
@@ -110,7 +117,7 @@ This file helps others understand the context and details of your contribution.
 
 *List the primary robot(s) used.*
 
-- **Robot 1:** `[e.g., dVRK (da Vinci Research Kit)]`
+- **Robot 1:** `[e.g., Unitree Go2W, quadruped with wheels]`
 - **Robot 2:** `[If applicable]`
 
 ### Sensors & Cameras
@@ -119,13 +126,45 @@ This file helps others understand the context and details of your contribution.
 
 | Type | Model/Details |
 | :--- | :--- |
-| **Primary Camera** | `[e.g., Endoscopic Camera, 1920x1080 @ 30fps]` |
+| **Primary Camera(s)** | `[e.g., 4x fisheye cameras (front / back / left / right), 640x480 @ 15fps]` |
 | **Room/3rd Person Camera** | `[e.g., Logitech C920, 1920x1080 @ 30fps]` |
 | **Force/Torque Sensor** | `[e.g., ATI Nano25]` |
-| **Medical Imager** | `[e.g., GE Voluson E10 Ultrasound, B-Mode]` |
+| **LiDAR** | `[e.g., Livox Mid-360, 10 Hz]` |
+| **IMU** | `[e.g., built-in, 200 Hz]` |
+| **Depth Camera** | `[e.g., Intel RealSense D435]` |
 | **Other** | `[Specify]` |
 
 *Camera intrinsics (encouraged for calibrated optical cameras) are stored as a static file, `meta/calibration/camera_intrinsics.json`, keyed by camera feature name. State whether you provide them:* `[e.g., pinhole intrinsics for observation.images.room and observation.images.wrist in meta/calibration/camera_intrinsics.json]`
+
+*Robot description (URDF, USD, DH parameters or equivalent) and mounting transforms of cameras and LiDAR, as files under `meta/`:* `[e.g., meta/robot/go2w.urdf, meta/calibration/camera_extrinsics.json]`
+
+---
+
+## 🏥 Site & Environment
+
+*Where was the data collected? For mobile robots, describe the venue the robot moved through. Do not name patients or staff.*
+
+| | Description |
+| :--- | :--- |
+| **Site(s)** | `[e.g., one hospital laboratory building; or a mock ward in a research lab]` |
+| **Areas Covered** | `[e.g., corridors, elevators, specimen reception, two wards]` |
+| **Floors** | `[Number]` |
+| **Crowd Level** | `[ ] Empty` `[ ] Light` `[ ] Busy` `[ ] Mixed` |
+| **Towed / Carried Equipment** | `[e.g., supply cart, specimen box, none]` |
+| **Doors / Elevators** | `[e.g., automatic doors, two elevators ridden with staff]` |
+| **Coordinate Frames** | `[e.g., one map frame per session and floor; poses of different sessions are not in a shared frame]` |
+
+*Venue maps and raw LiDAR scans, if provided, are stored inside the dataset under `meta/maps/` and `meta/lidar_scans/` (see "Venue Maps" in the contribution guide). State what you provide:* `[e.g., 3D point-cloud map and 2D occupancy map per floor, segments.json, raw scans at 10 Hz]`
+
+---
+
+## 🕶️ Privacy & Anonymization
+
+*How were people, screens and documents de-identified (HIPAA Safe Harbor or equivalent, GDPR for European contributors)? Was every recording reviewed?*
+
+`[e.g., faces blurred by a detector and reviewed by hand; blurred regions stored per frame in meta/anonymization/]`
+
+*IRB or ethics approval, where required:* `[e.g., approval number, or not required because ...]`
 
 ---
 
@@ -135,11 +174,12 @@ This file helps others understand the context and details of your contribution.
 
 ### Action Space Representation
 
-*Note: the shipped `action` / `observation.state` must follow the Standardized Representations below (absolute Cartesian end-effector pose with quaternions). Use these checklists to describe any additional or source-native representations included in the dataset.*
+*Note: the shipped `action` / `observation.state` must follow the Standardized Representations below (absolute Cartesian end-effector pose with quaternions for manipulators; base velocity command and measured pose for mobile bases). Use these checklists to describe any additional or source-native representations included in the dataset.*
 
 **Primary Action Representation:**
 - [ ] **Absolute Cartesian** (position/orientation relative to robot base)
 - [ ] **Relative Cartesian** (delta position/orientation from current pose)
+- [ ] **Base Velocity** (forward, lateral and yaw-rate commands of a mobile base)
 - [ ] **Joint Space** (direct joint angle commands)
 - [ ] **Other** (Please specify: `[Your Representation]`)
 
@@ -168,12 +208,22 @@ action: [x, y, z, qx, qy, qz, qw, gripper]
 - gripper: Gripper opening angle (radians)
 ```
 
+**Example (mobile base):**
+```
+action: [cmd_forward, cmd_lateral, cmd_yaw]
+- cmd_forward, cmd_lateral: Commanded velocity in the robot frame (m/s)
+- cmd_yaw: Commanded yaw rate (rad/s)
+```
+
 ### State Space Representation
 
 **State Information Included:**
 - [ ] **Joint Positions** (all articulated joints)
 - [ ] **Joint Velocities**
 - [ ] **End-Effector Pose** (Cartesian position/orientation)
+- [ ] **Base Pose** (position/orientation in the map frame)
+- [ ] **Base Velocity** (measured)
+- [ ] **IMU** (angular velocity, linear acceleration)
 - [ ] **Force/Torque Readings**
 - [ ] **Gripper State** (position, force, etc.)
 - [ ] **Other** (Please specify: `[Your State Info]`)
@@ -192,22 +242,45 @@ observation.meta.joint_positions: [j1, j2, j3, j4, j5, j6, j7]
 - j1-j7: Absolute joint positions for a 7-DOF arm (radians), auxiliary
 ```
 
+**Example (mobile base):**
+```
+observation.pose: [pose_x, pose_y, pose_z, pose_qx, pose_qy, pose_qz, pose_qw]
+- Measured pose in the map frame (meters, quaternion); NaN where no pose is available (e.g. elevator)
+
+observation.meta.base_velocity: [v_forward_mps, v_lateral_mps, yaw_rate_radps]
+- Measured base velocity in the robot frame
+```
+
 ### 📋 Standardized Representations
 
-*Open-H-Hospital v2 standardizes on absolute Cartesian end-effector kinematics as the primary content of `action` and `observation.state`:*
+*Open-H-Hospital standardizes the primary content of `action` and `observation.state` per robot type. `action` is always the command as issued and `observation.state` what was measured.*
 
-**Primary Action & State Layout:**
+**Manipulators:**
 - **`action` / `observation.state`**: Absolute Cartesian end-effector pose with absolute quaternions
   ```
   [x_m, y_m, z_m, qx, qy, qz, qw, gripper]
   ```
-  Multi-arm platforms (e.g., dVRK PSM1 + PSM2) concatenate one block per arm.
+  Multi-arm platforms concatenate one block per arm.
+
+**Mobile bases:**
+- **`action`**: Commanded base velocity
+  ```
+  [cmd_forward, cmd_lateral, cmd_yaw]
+  ```
+- **`observation.pose`**: Measured pose in the map frame
+  ```
+  [x, y, z, qx, qy, qz, qw]
+  ```
+
+*Mobile manipulators and humanoids provide both.*
 
 **Recommended Auxiliary Fields:**
 - **`observation.meta.joint_positions`**: Absolute positions for all articulated joints
   ```
   [joint_1, joint_2, ..., joint_n]
   ```
+- **`observation.meta.action_source`**: Who was in control on each frame (manual / autonomous / overridden)
+- **`observation.meta.base_velocity`**, **`observation.meta.executed_action`**, **`observation.meta.imu`**, **`observation.meta.safety_event`**: for mobile bases
 
 
 ---
@@ -229,4 +302,4 @@ observation.meta.joint_positions: [j1, j2, j3, j4, j5, j6, j7]
 | **Dataset Lead** | `[Name1, Name2, ...]` |
 | **Institution** | `[Your Institution]` |
 | **Contact Email** | `[email1@example.com, email2@example.com, ...]` |
-| **Citation (BibTeX)** | <pre><code>@misc{[your_dataset_name_2025],<br>  author = {[Your Name(s)]},<br>  title = {[Your Dataset Title]},<br>  year = {2025},<br>  publisher = {Open-H-Hospital},<br>  note = {https://hrpp.research.virginia.edu/teams/irb-sbs/researcher-guide-irb-sbs/identifiers}<br>}</code></pre> |
+| **Citation (BibTeX)** | <pre><code>@misc{[your_dataset_name_year],<br>  author = {[Your Name(s)]},<br>  title = {[Your Dataset Title]},<br>  year = {[Year]},<br>  publisher = {Open-H-Hospital},<br>  note = {[URL of your dataset]}<br>}</code></pre> |

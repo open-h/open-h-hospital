@@ -5,15 +5,6 @@
 [![Website](https://img.shields.io/badge/Open--H-Website-0A66C2?style=for-the-badge&logo=googlechrome&logoColor=white)](https://www.open-h.org/)
 [![Discord](https://img.shields.io/badge/Discord-Join%20our%20community-7289DA?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/9ZNXKd9JH2)
 
-<!--
-
-[![Dataset Explorer](https://img.shields.io/badge/Dataset-Explore%20the%20data-FF6B6B?style=for-the-badge)](https://open-h.github.io/open-h-embodiment/)
-[![arXiv](https://img.shields.io/badge/arXiv-2604.21017-B31B1B?style=for-the-badge&logo=arxiv&logoColor=white)](https://arxiv.org/abs/2604.21017)
-[![License](https://img.shields.io/badge/License-OpenMDW--1.1-4CAF50?style=for-the-badge)](https://github.com/OpenMDW/OpenMDW/blob/main/1.1/LICENSE.OpenMDW-1.1)
-[![Hugging Face Dataset](https://img.shields.io/static/v1?label=Hugging%20Face&message=Dataset%20live&color=yellow&style=for-the-badge&logo=huggingface)](https://huggingface.co/datasets/nvidia/PhysicalAI-Robotics-Open-H-Embodiment)
-
--->
-
 </div>
 
 ![Open-H Initiative](assets/openh_hospital_logo_v4_fatcross_v2.png)
@@ -25,17 +16,24 @@
 
 Welcome to Open-H-Hospital! Open-H-Hospital is a community effort to build open foundations for robotics-mediated hospital workflows.
 
-The primary scope of Open-H-Hospital concerns datasets that inform workflows in, through, and around hospital spaces. Datasets that focus on the surgical field in laparoscopic robotic surgery or endoluminal surgery fall within the scope of the sibling Open-H initiatives: Open-H-Embodiment and Open-H-Endoluminal. Visit the [Open-H website](https://www.open-h.org/) for information on these initiatves as well as a general overview of Open-H.
+The primary scope of Open-H-Hospital concerns datasets that inform workflows in, through, and around hospital spaces. Datasets that focus on the surgical field in laparoscopic robotic surgery or endoluminal surgery fall within the scope of the sibling Open-H initiatives: Open-H-Embodiment and Open-H-Endoluminal. Visit the [Open-H website](https://www.open-h.org/) for information on these initiatives as well as a general overview of Open-H.
+
+A team may take part through either or both of two tracks (see the [RFP](https://github.com/open-h/open-h-hospital/blob/main/assets/Open-H-Hospital-RFP-v2.docx.pdf) for the requirements and the minimum hours per tier):
+
+- **Track A, hospital robotics data**: synchronized recordings from robots working in a hospital setting, for example autonomous mobile robots delivering medications, supplies and specimens, mobile manipulators and humanoids restocking and handling material, robotic nursing assistants, cleaning and disinfection robots, and mobile radiology robots. Tiers: real world, staged (laboratory or mock hospital), simulation.
+- **Track B, hospital workflow data**: annotated exocentric or egocentric video of the flow of patients, staff, equipment or supplies in or around a hospital, with time-aligned narration or description. Tiers: clinical, staged, simulation.
+
+The data guidelines and tools below are for Track A datasets.
 
 ## 📣 Updates
 
 - 📆 **Dec 9 2026:** The Open-H-Hospital RFP response deadline has been extended to Jan 31, 2027. We will be scheduling a kickoff call for all interested contributors the 2nd week of January.
-- 📄 **October 21 2026:** The [Open-H-Hospital RFP](https://github.com/open-h/open-h-hospital/blob/main/assets/Open-H-Hospital-RFP-v1.docx.pdf) is available for review!
+- 📄 **October 21 2026:** The [Open-H-Hospital RFP](https://github.com/open-h/open-h-hospital/blob/main/assets/Open-H-Hospital-RFP-v2.docx.pdf) is available for review!
 - 🖋️ **October 23 2026:** Submit your proposal for Open-H-Hospital [using this form](https://forms.gle/VUmJ5CLhxQCKxZD66)!
 
 ## Get Help & Connect
 
-- 💬 **Join our Discord**: [discord.gg/YZEhNcTHtc](https://discord.com/invite/XUMFpuNrv) - Connect with other contributors, ask questions, and share your progress
+- 💬 **Join our Discord**: [discord.gg/9ZNXKd9JH2](https://discord.gg/9ZNXKd9JH2) - Connect with other contributors, ask questions, and share your progress
 - 🐛 **Report Issues**: Open an issue in this GitHub repository for bugs or feature requests
 - 📧 **Direct Support**: Reach out through Discord for immediate assistance
 
@@ -47,21 +45,21 @@ The primary scope of Open-H-Hospital concerns datasets that inform workflows in,
 
 ## 🚀 LeRobot Installation
 
-Before using the conversion scripts and following this dataset preparation guide, install the required version of LeRobot:
+Before following this dataset preparation guide and running the validation script, install the required version of LeRobot:
 
 ### Required Versions: Python 3.12, LeRobot v0.6.0
 
-Using conda (recommended — pins Python 3.12 and all conversion-script dependencies via [environment.yml](environment.yml)):
+Using conda (recommended — pins Python 3.12 and the dependencies of the validation script via [environment.yml](environment.yml)):
 
 ```bash
 conda env create -f environment.yml
-conda activate open-h-embodiment
+conda activate open-h-hospital
 ```
 
 Or with pip:
 
 ```bash
-pip install "lerobot[dataset]==0.6.0"
+pip install "lerobot[dataset]==0.6.0" av opencv-python-headless pandas pyarrow
 ```
 
 *Note: LeRobot 0.6.0 requires Python >= 3.12, and the dataset tooling is provided by the `[dataset]` extra.*
@@ -90,7 +88,11 @@ For successful data integration and analysis, please ensure the following requir
 
 * **README.md**: Complete the [README.md](templates/dataset_template.md) template and include it in your LeRobot dataset's `./meta` directory  
 * **Synchronization Guarantees**: Provide clear documentation regarding the synchronization methods used for your dataset. Include this documentation in your [README.md](templates/dataset_template.md). Each row must pair a video frame with the commands and state of the same moment: the validator measures this from the content (see [Dataset Validation](#-dataset-validation)), because a regular `timestamp` column does not guarantee it.  
-* **Timestamps**: The LeRobot v3.0 `timestamp` column is always computed as `frame_index / fps`, so resample/align your captures to the camera stream at a fixed rate before conversion (see the synchronization section below). Preserve the raw acquisition clock as a pass-through feature `observation.meta.host_stamp_ns` (`int64`, shape `(1,)`, Unix-epoch nanoseconds); if streams carry distinct clocks, add per-sensor variants such as `observation.meta.em_stamp_ns`.
+* **Timestamps**: The LeRobot v3.0 `timestamp` column is always computed as `frame_index / fps`, so resample/align your captures to the camera stream at a fixed rate before conversion (see [Synchronization](#-synchronization) below). Preserve the raw acquisition clock as a pass-through feature `observation.meta.host_stamp_ns` (`int64`, shape `(1,)`, Unix-epoch nanoseconds); if streams carry distinct clocks, add per-sensor variants such as `observation.meta.em_stamp_ns`.
+* **Collection tier**: state in your README whether the data is real world, staged or simulation (the tiers of the RFP).
+* **Kinematics**: `action` holds the command as issued and `observation.state` what was measured, each with named dimensions. Robots with a manipulator provide Cartesian end-effector kinematics; mobile bases provide the commanded base velocity, the measured pose and the measured velocity. See [Robot-Specific Features](#robot-specific-features).
+* **Calibration and robot description**: camera intrinsics and mounting transforms, and a kinematic description of the robot (URDF, USD or DH parameters) under `meta/`.
+* **Privacy**: de-identify people (HIPAA Safe Harbor or equivalent, GDPR for European contributors). If frames were anonymized, ship the per-frame masks under `meta/anonymization/`.
 * **Camera Intrinsics (optical cameras)**: where you provide a calibrated RGB camera, include its intrinsics as a static calibration file at `meta/calibration/camera_intrinsics.json` (needed for depth, 3D reconstruction, and stereo). See [Camera Intrinsics](#camera-intrinsics).
 
 ## 🔧 Additional Fields
@@ -129,62 +131,131 @@ However, to accommodate recovery and failure examples, the "recovery" and "failu
 }
 ```
 
-*See the following example:*  
-[custom_lerobot_split.py](scripts/conversion/custom_lerobot_split.py)
+The ranges are episode indices, so write the episodes of each split one after the other when you create the dataset.
 
-### Healthcare-Specific Features
+### Robot-Specific Features
 
-In a LeRobot dataset for healthcare robotics, store any additional healthcare-specific parameters like surgical tool type (e.g., forceps, scalpel) to track tool usage and dynamics, or ultrasound parameters (e.g., probe frequency, gain, depth) to capture imaging settings. These additional dataset features should be stored in a dataset's observations for structured access. This structuring will ensure forwards and backwards compatibility with the LeRobot spec, as opposed to creating a custom solution for each unique field that needs to be recorded for a specific domain.
+To stay consistent with core LeRobot functionality, the following features **should** be included in your dataset:
 
-To maintain consistency with core LeRobot functionality, the following features **should** be included in your dataset:
-
-* **action**: The action to be executed  
-* **observation.state**: The current state of the robot  
+* **action**: The command as issued
+* **observation.state**: The measured state of the robot
 * **observation.images.xxx**: The video frame(s) from a provided view
 
 *Note: the observation.state and observation.images.xxx naming convention is important to follow due to upstream LeRobot tools, like the data visualization module.*
 
-To accommodate additional healthcare-specific data that is helpful to downstream developers, we encourage collaborators to use the **observation.meta.xxx** naming convention. Example usage is below:
+Name every dimension of `action` and `observation.state`, and keep them separate: `action` must not be a copy of the measured state. Store any further per-frame data that helps downstream developers under the **observation.meta.xxx** naming convention (for example the control source, a force / torque sensor, or the cart a robot is towing) instead of a custom solution per field. This keeps the dataset compatible with the LeRobot spec.
 
-#### Surgical Dataset Example
+#### Mobile Robot Dataset Example
+
+A mobile base (AMR, delivery robot, robot dog) has no end effector: `action` is the commanded base velocity, and the measured pose and velocity are stored next to it.
 
 ```python
-# Surgical dataset initialization example:
-surgical_dataset = LeRobotDataset.create(
+# Mobile robot dataset initialization example:
+mobile_dataset = LeRobotDataset.create(
     repo_id=repo_id,
     use_videos=True,
-    robot_type="mira",
+    robot_type="unitree_go2w",
     fps=20,
     features={
-        "observation.images.endoscope": {
+        "observation.images.front": {
             "dtype": "video",
-            "shape": (224, 224, 3),
+            "shape": (480, 640, 3),
             "names": ["height", "width", "channel"],
         },
-        # observation.state is the primary state key, however, additional state representations
-        # can be included as well. So, additional features such as observation.cartesian_state,
-        # observation.joint_velocities can be included as well.
+        # ... one entry per camera: observation.images.back, .left, .right
+        # The command as issued: base velocity in the robot frame (m/s, m/s, rad/s).
+        "action": {
+            "dtype": "float32",
+            "shape": (3,),
+            "names": ["cmd_forward", "cmd_lateral", "cmd_yaw"],
+        },
+        # Measured robot state, here orientation and IMU.
         "observation.state": {
+            "dtype": "float32",
+            "shape": (10,),
+            "names": ["orientation_qx", "orientation_qy", "orientation_qz", "orientation_qw",
+                      "imu_wx", "imu_wy", "imu_wz", "imu_ax", "imu_ay", "imu_az"],
+        },
+        # Measured pose in the map frame (from SLAM / odometry). NaN where there is no pose,
+        # for example in an elevator.
+        "observation.pose": {
+            "dtype": "float32",
+            "shape": (7,),
+            "names": ["pose_x", "pose_y", "pose_z", "pose_qx", "pose_qy", "pose_qz", "pose_qw"],
+        },
+        # Measured base velocity.
+        "observation.meta.base_velocity": {
+            "dtype": "float32",
+            "shape": (3,),
+            "names": ["v_forward_mps", "v_lateral_mps", "yaw_rate_radps"],
+        },
+        # Who was in control on this frame (manual / autonomous / overridden); state the coding
+        # of the values in your README.
+        "observation.meta.action_source": {
+            "dtype": "float32",
+            "shape": (1,),
+            "names": ["action_source"],
+        },
+        # Capture clock of the video frame, Unix-epoch nanoseconds.
+        "observation.meta.host_stamp_ns": {
+            "dtype": "int64",
+            "shape": (1,),
+            "names": ["host_stamp_ns"],
+        },
+    }
+)
+```
+
+Further recommended per-frame fields for mobile robots: `observation.meta.executed_action` (the command after safety layers), `observation.meta.imu` (if the IMU is not part of `observation.state`), `observation.meta.safety_event` (protective and emergency stops, collisions) and `observation.meta.attachment` (a towed cart or carried payload).
+
+#### Manipulator Dataset Example
+
+A robot with a manipulator provides absolute Cartesian end-effector kinematics: `action` is the commanded pose, `observation.state` the measured pose, both laid out `[x_m, y_m, z_m, qx, qy, qz, qw, gripper]` per arm (one block per arm for multi-arm platforms). A mobile manipulator or humanoid adds the base features of the example above.
+
+```python
+# Manipulator dataset initialization example:
+manipulator_dataset = LeRobotDataset.create(
+    repo_id=repo_id,
+    use_videos=True,
+    robot_type="franka_fr3",
+    fps=20,
+    features={
+        "observation.images.wrist": {
+            "dtype": "video",
+            "shape": (480, 640, 3),
+            "names": ["height", "width", "channel"],
+        },
+        "observation.images.room": {
+            "dtype": "video",
+            "shape": (480, 640, 3),
+            "names": ["height", "width", "channel"],
+        },
+        # Commanded end-effector pose in the robot base frame (positional setpoint, not a velocity).
+        "action": {
+            "dtype": "float32",
+            "shape": (8,),
+            "names": ["x_m", "y_m", "z_m", "qx", "qy", "qz", "qw", "gripper"],
+        },
+        # Measured end-effector pose, same layout.
+        "observation.state": {
+            "dtype": "float32",
+            "shape": (8,),
+            "names": ["x_m", "y_m", "z_m", "qx", "qy", "qz", "qw", "gripper"],
+        },
+        # Joint positions are optional and auxiliary.
+        "observation.meta.joint_positions": {
             "dtype": "float32",
             "shape": (7,),
             "names": ["joint_1", "joint_2", "joint_3", "joint_4", "joint_5", "joint_6", "joint_7"],
         },
-        "action": {
+        # Optional wrist force / torque sensor.
+        "observation.meta.force_torque": {
             "dtype": "float32",
             "shape": (6,),
-            "names": ["x", "y", "z", "roll", "pitch", "yaw"],
+            "names": ["fx", "fy", "fz", "tx", "ty", "tz"],
         },
-        # For surgical robotic tasks, the tools used can change for each recorded demonstration.
-        # To account for this, we encourage collaborators to include the observation.meta.tool field.
-        "observation.meta.tool": {
-            "dtype": "string",
-            "shape": (1,),
-            "names": ["debakey_forceps"],
-        },
-        # Episode-level instructions can be easily included during dataset creation using
-        # dataset.add_episode(..., task="task here"). However, some procedures require
-        # timestep-level instructions. To address this, we encourage collaborators to add
-        # the instruction.text feature to each timestep.
+        # Each frame carries the episode-level task text (the "task" entry of the frame passed to
+        # dataset.add_frame). Where a task needs timestep-level instructions, add instruction.text.
         "instruction.text": {
             "dtype": "string",
             "shape": (1,),
@@ -193,90 +264,6 @@ surgical_dataset = LeRobotDataset.create(
     }
 )
 ```
-<!--
-
-#### Ultrasound Dataset Example
-
-```python
-# Ultrasound dataset initialization example:
-ultrasound_dataset = LeRobotDataset.create(
-    repo_id=REPO_NAME,
-    root=ROOT,
-    robot_type=meta_dict.get('robot_type', 'panda'),
-    fps=int(meta_dict.get('fps', 30)),
-    use_videos=True,  # use video by default
-    features={
-        "observation.images.ultrasound": {  # ultrasound images
-            "dtype": "video",
-            "shape": (256, 256, 3),
-            "names": ["height", "width", "channels"],
-        },
-        "observation.images.tpv_camera": {  # third person view
-            "dtype": "video",
-            "shape": (256, 256, 3),
-            "names": ["height", "width", "channels"],
-        },
-        "observation.state": {
-            "dtype": "float32",
-            "shape": (7,),
-            "names": ["joint_1", "joint_2", "joint_3", "joint_4", "joint_5", "joint_6", "joint_7"],
-        },
-        "action": {
-            "dtype": "float32",
-            "shape": (6,),
-            "names": ["x", "y", "z", "roll", "pitch", "yaw"],
-        },
-        # Some robotic ultrasound platforms may include a force sensor, below is an example of
-        # how to include this information in the dataset.
-        "observation.meta.force_torque": {
-            "dtype": "float32",
-            "shape": (6,),
-            "names": ["fx", "fy", "fz", "tx", "ty", "tz"],
-            "info": {
-                "sensor": "wrist_ft",
-                "units": "N + N m"
-            }
-        },
-        # To capture all dimensions of the dataset, US acquisition settings should be recorded
-        # under the observation.meta field.
-        "observation.meta.probe_type": {
-            "dtype": "string",
-            "shape": (1,),
-            # The value of probe_type should end with convex or linear, for instance:
-            # f'{company}_{model}_{linear_or_convex}' -> Siemens_ACUSON_C51_convex
-            "names": ["company_model_endwith'linear'_or_'convex'"],
-        },
-        # set "linear_fov_mm" to be 0, if using convex probe
-        # set "convex_radius_mm" and "convex_fov_deg" to be 0, if using linear probe
-        "observation.meta.probe_acquisition_param": {
-            "dtype": "float32",
-            "shape": (6,),
-            "names": ["center_frequency_mhz", "num_elements", "imaging_depth_cm",
-                      "linear_fov_mm", "convex_radius_mm", "convex_fov_deg"],
-        },
-        # For third person view camera: extrinsic calibration matrix with respect to the robot base
-        "observation.meta.tpv_cali_mtx": {
-            "dtype": "float32",
-            "shape": (7,),
-            "names": ["tx_m", "ty_m", "tz_m", "qx", "qy", "qz", "qw"],
-        },
-        # For ultrasound probe, spatial calibration matrix, ultrasound probe's TCP with respect
-        # to the robot's end effector
-        "observation.meta.prob_cali_mtx": {
-            "dtype": "float32",
-            "shape": (7,),
-            "names": ["tx_m", "ty_m", "tz_m", "qx", "qy", "qz", "qw"],
-        }
-    },
-    image_writer_processes=16,
-    image_writer_threads=20,
-    tolerance_s=0.1,
-)
-```
-
-[See additional ultrasound dataset configuration example](scripts/conversion/hdf5_to_lerobot.py)
-
--->
 
 #### Camera Intrinsics
 
@@ -297,7 +284,7 @@ Store intrinsics as a calibration file at **`meta/calibration/camera_intrinsics.
 }
 ```
 
-`fx`, `fy`, `cx`, `cy` are the OpenCV pinhole parameters in pixels; `distortion_model` names the model (for example `opencv_radtan` with coefficients `[k1, k2, p1, p2, k3]`, or `none` with an empty list for already-undistorted frames). A reference writer, `write_camera_intrinsics()`, is provided in [hdf5_to_lerobot.py](scripts/conversion/hdf5_to_lerobot.py); call it after `dataset.finalize()`.
+`fx`, `fy`, `cx`, `cy` are the OpenCV pinhole parameters in pixels; `distortion_model` names the model (for example `opencv_radtan` with coefficients `[k1, k2, p1, p2, k3]`, or `none` with an empty list for already-undistorted frames). Write the file after `dataset.finalize()`, so that the LeRobot writers do not overwrite it.
 
 ### Venue Maps (mobile robots that scan a venue)
 
@@ -325,18 +312,19 @@ Following these best practices will help ensure the highest quality of contribut
 During data collection, it is advised to diversify as many of the following dimensions as possible:
 
 * **Camera Position / Angle**  
-* **Target Object** (e.g., different phantom models, suture types)  
+* **Target Object** (e.g., different supply bins, trays, carts, specimen containers)  
 * **Lighting Conditions**  
-* **Spatial Layout** (e.g., placing the target suture needle in various locations)  
+* **Spatial Layout** (e.g., different routes, floors, wards and room layouts; objects placed in various locations)  
+* **People and Traffic** (e.g., empty corridors, busy corridors, shift changes)  
 * **Robot Embodiment** (if multiple robots were used)  
-* **Task Execution** (e.g., different techniques for the same task)  
+* **Task Execution** (e.g., different ways of doing the same task; reversing, sideways motion and turning in place for mobile bases)  
 * **Background / Scene**
 
 ### Recovery Examples
 
-While collecting high-quality "expert" demonstrations is essential, we recommend also considering the inclusion of **recovery** and **failure** examples in your dataset to improve policy robustness—especially for safety-critical domains like surgical robotics.
+While collecting high-quality "expert" demonstrations is essential, we recommend also considering the inclusion of **recovery** and **failure** examples in your dataset to improve policy robustness—especially for safety-critical settings like a working hospital.
 
-Recovery demonstrations begin from states where the robot might fail, either based on actual policy rollouts or imagined failure scenarios, and show how to recover and complete the task successfully. This is conceptually similar to [DAgger-style](https://imitation.readthedocs.io/en/latest/algorithms/dagger.html) data collection but done offline during data collection rather than in online policy rollouts. For example, if you expect the robot to drop a tool or misgrasp tissue, you can start at that state and demonstrate how to recover from it. These examples can help the policy learn corrective behavior rather than compounding its own mistakes.
+Recovery demonstrations begin from states where the robot might fail, either based on actual policy rollouts or imagined failure scenarios, and show how to recover and complete the task successfully. This is conceptually similar to [DAgger-style](https://imitation.readthedocs.io/en/latest/algorithms/dagger.html) data collection but done offline during data collection rather than in online policy rollouts. For example, if you expect the robot to drop a supply bin, misgrasp a tray or stop in front of a blocked corridor, you can start at that state and demonstrate how to recover from it. These examples can help the policy learn corrective behavior rather than compounding its own mistakes.
 
 Additionally, failure demonstrations (e.g., attempts where the robot does not complete the task) can also be valuable, especially for out-of-distribution detection or for training policies that distinguish successful from unsuccessful behaviors. However, it is important to clearly label these failures, so that the model does not accidentally learn to reproduce them.
 
@@ -349,69 +337,34 @@ Here's an example video showing regular and recovery demonstrations during data 
 [![Recovery Demonstrations Example](https://img.youtube.com/vi/0_HClbiKm8Q/maxresdefault.jpg)](https://www.youtube.com/watch?v=0_HClbiKm8Q)
 *Click to watch: Recovery Demonstrations in Action*
 
-## 🔄 Collection Examples
+## ⏱ Synchronization
 
-The following code snippets demonstrate how to process streams of data and perform post-processing for time synchronization.
+Robotic platforms carry several sensors (cameras, LiDAR, IMU, joint encoders, force / torque sensors) that run at different rates and on different clocks. Each row of the dataset must pair a video frame with the commands and state of the same moment:
 
-*Note: This is just an example, it is understood every institution will likely have their own process*
+- **Choose a reference stream**, usually the camera, and resample the other streams onto its frame times at a fixed rate: linear interpolation for continuous values, spherical linear interpolation (Slerp) for quaternions, zero-order hold for categorical or slowly changing values.
+- **Measure constant offsets between streams** (for example the latency of a frame grabber or of a video encoder) and remove them before pairing. One way: make the robot perform a periodic motion that both streams observe, fit a sinusoid to each and take the offset from the phase difference; two recordings at different frequencies resolve the ambiguity of one period.
+- **Keep the raw capture clocks** as `observation.meta.host_stamp_ns` and `observation.meta.<stream>_stamp_ns`, so the pairing can be checked and redone later.
+- **Describe the method** in your dataset README, with the sample rates and the measured skew.
 
-### Processing Data Streams
+The validator then measures the pairing from the content (see [Dataset Validation](#-dataset-validation)).
 
-The medical robotic platforms used for data collection typically consist of multiple sensors, including cameras, joint encoders, force/torque sensors, ultrasound imagers, etc. It is essential to synchronize these data streams when recording datasets for robot learning. In most cases, we assume that if the setup remains unchanged, the time offset between different data streams is constant. The following snippets show how to parse, synchronize, and extract data recorded using ROS1's rosbag tool.
+## 🔄 Conversion
 
-We take the temporal synchronization between ultrasound images and the end-effector pose as an example. The typical calibration process includes the following steps:
+Write the dataset with the LeRobot library: `LeRobotDataset.create(...)` with your features (see the examples above), `dataset.add_frame(...)` per frame, `dataset.save_episode()` per episode and `dataset.finalize()` at the end. Add `meta/README.md`, the calibration files and, for mobile robots, the venue maps after `finalize()`.
 
-**Step 1: Recording the synchronized motion**  
-Command the robot to periodically compress and decompress a phantom vertically, and record both the end-effector poses and the corresponding ultrasound images using ROS1's rosbag tool. The ultrasound view should contain a distinct visual keypoint that can be easily labeled or tracked using standard algorithms. If using cameras, placing an ARUCO or other marker and tracking its pixel coordinates over time is a good alternative. Then, parse the recorded .bag file to extract the timestamped data streams:  
-[rosbag_parsing.py](scripts/synchronization/rosbag_parsing.py)
+For large datasets, video encoding is faster in parallel: pass `image_writer_processes` (for example 10 to 16, depending on the CPU cores) and `image_writer_threads` (for example 15 to 20) to `LeRobotDataset.create`.
 
-**Step 2: Estimating time offset via sinusoidal fitting**  
-To compute the time offset between streams, we exploit the periodic nature of the motion. The basic idea is: 
+A dataset in the older LeRobot format v2.1 is converted with the utility shipped in LeRobot 0.6.0:
 
-- Fit a sinusoidal curve to the vertical translation of the end-effector and to the pixel coordinates of the visual keypoint in the imaging view.   
-- Estimate the phase shift between the two fitted sinusoids.  
-- Compute the time offset from the phase difference with motion frequency.
-
-[temp_cali.py](scripts/synchronization/temp_cali.py)
-
-Note: This method produces two possible offset values due to the cyclic nature of the phase. You can resolve the ambiguity using prior knowledge. For example, ultrasound images are typically delayed relative to the pose stream because they are acquired via a frame grabber. Alternatively, you can collect two recordings with different motion frequencies, which helps disambiguate the offset direction.
-
-Once the time offset between the streams is estimated, you have two options to apply synchronization:
-
-- **Real-time correction**: Adjust timestamps of the data streams and publish new ROS topics with corrected timing. Then, these synchronized topics can be recorded during the demonstration.  
-- **Post-processing correction**: Apply the synchronization offline, during data processing, by aligning timestamps based on the estimated offset (see below).
-
-### Post-Processing for Time Synchronization
-
-In practice, different sensors may operate at different sampling frequencies. Therefore, one data modality should be chosen as the reference signal, and the other streams are aligned to it. For robotic ultrasound, we typically align all data to the ultrasound image stream, applying the time offset estimated in the preprocessing step. Below is an example of how to perform this synchronization in post-processing:  
-[post_sync.py](scripts/synchronization/post_sync.py)
-
-## 🔄 Conversion Examples
-
-If you have existing datasets in other formats, use the following code snippets to convert them to the LeRobot format.
-
-### HDF5 to LeRobot Conversion
-
-[hdf5_to_lerobot.py](scripts/conversion/hdf5_to_lerobot.py)
-
-### Zarr to LeRobot Conversion
-
-[zarr_to_lerobot.py](scripts/conversion/zarr_to_lerobot.py)
-
-### DVRK Dataset Conversion
-
-[dvrk_zarr_to_lerobot.py](scripts/conversion/dvrk_zarr_to_lerobot.py)
-
-### ⚡ Performance Optimization
-
-For large datasets, conversion performance can be significantly improved using parallel processing parameters. The `image_writer_processes` and `image_writer_threads` parameters can reduce conversion time by up to 3x. See the [conversion scripts documentation](scripts/conversion/README.md) for detailed configuration guidance.
+```bash
+python -m lerobot.scripts.convert_dataset_v21_to_v30 --repo-id=<user/dataset>
+```
 
 ## 📚 Additional Resources
 
 - [LeRobot Documentation](https://huggingface.co/docs/lerobot/lerobot-dataset-v3)
 - [Dataset Template](templates/dataset_template.md)
-- [Conversion Scripts](scripts/conversion/)
-- [Synchronization Scripts](scripts/synchronization/)
+- [Validation Script](scripts/validation/validate_dataset_submission.py)
 
 ## 🤝 Contributing
 
@@ -427,13 +380,14 @@ To run the validation script:
 python scripts/validation/validate_dataset_submission.py /path/to/your/dataset          # add -v to see every check
 ```
 
-It reports ERROR (must fix), WARNING (should fix), INFO and SUCCESS, and exits with 1 if any error remains. Besides structure and metadata it checks:
+It reports ERROR (must fix), WARNING (should fix), INFO and SUCCESS, and exits with 1 if any error remains. Point it at the dataset root, the folder that contains `meta/`, `data/` and `videos/`; a delivery of several datasets is validated one root at a time. Errors are a missing LeRobot file (`meta/info.json`, `meta/stats.json`, `meta/tasks.parquet`, `meta/episodes/`), a missing `meta/README.md`, a missing `action` or `observation.state`, broken timestamps or videos, and a failed lag check. Besides structure and metadata it checks:
 
 - **Capture clocks**: `observation.meta.host_stamp_ns` and per-stream `*_stamp_ns` only increase, have no gaps, and agree within one frame; repeated frames stay below 0.1 %.
-- **Calibration**: camera intrinsics (including fisheye models) and extrinsics, robot description (URDF, USD or DH parameters).
+- **Calibration**: camera intrinsics (including fisheye models) and extrinsics, robot description (URDF, USD or DH parameters). A rig layout (`meta/camera_calibration.json`, `meta/sensor_transforms.json`) is read too.
 - **State and action**: named dimensions, `action` separate from the measured state, no NaN, unit quaternions, a per-frame control source (`observation.meta.action_source`); for mobile bases, command coverage and commanded vs measured velocity.
 - **Anonymization**: per-frame masks of anonymized pixels, if any were anonymized.
-- **Video-command lag**: decodes the video and measures how long the image's motion follows the motion of the commands. It catches frames stored with commands from a different time, which has happened in released data with perfectly regular timestamps. The video ahead of the commands, a lag that drifts, or a lag that varies across episodes is an error. It needs stretches of active, varied motion (at least 15 s per minute of recording); otherwise the result is INCONCLUSIVE.
+- **Venue-model data** (mobile robots): the tiers of [Venue Maps](#venue-maps-mobile-robots-that-scan-a-venue) and the pose quality (finite, unit quaternions, the robot actually moved). Warnings only.
+- **Video-command lag**: decodes the video and measures how long the image's motion follows the motion of the commands. It catches frames stored with commands from a different time, which has happened in released data with perfectly regular timestamps. For position commands (manipulators), the video ahead of the commands, a lag that drifts, or a lag that varies across episodes is an error. For velocity commands (mobile bases) the lag is measured and reported but not judged, except video clearly ahead of the commands, which is a warning. It needs stretches of active, varied motion (at least 15 s per minute of recording); otherwise the result is INCONCLUSIVE.
 
 The lag check decodes video and can take several minutes on large datasets. Useful options: `--lag-json readings.json` (every reading), `--lag-camera observation.images.<view>`, `--lag-max-segments N`, `--skip-sync-check`. If your system has a verified delay outside the default band, set `--lag-median-pass LOW,HIGH` and state the delay in your `meta/README.md`.
 

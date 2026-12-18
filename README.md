@@ -29,6 +29,7 @@ The data guidelines and tools below are for Track A datasets.
 
 ## 📣 Updates
 
+- 🛠️ **Dec 18 2026:** The [dataset submission validation script](scripts/validation/validate_dataset_submission.py) is available: run it on your dataset before you submit (see [Dataset Validation](#-dataset-validation)). The data guidelines below and the [dataset README template](templates/dataset_template.md) now cover hospital robots, including mobile robots and [venue maps](#venue-maps-mobile-robots-that-scan-a-venue).
 - 📆 **Dec 9 2026:** The Open-H-Hospital RFP response deadline has been extended to Jan 31, 2027. We will be scheduling a kickoff call for all interested contributors the 2nd week of January.
 - 📄 **October 21 2026:** The [Open-H-Hospital RFP](https://github.com/open-h/open-h-hospital/blob/main/assets/Open-H-Hospital-RFP-v2.docx.pdf) is available for review!
 - 🖋️ **October 23 2026:** Submit your proposal for Open-H-Hospital [using this form](https://forms.gle/VUmJ5CLhxQCKxZD66)!

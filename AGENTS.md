@@ -13,7 +13,8 @@ This repo is the contributor-facing home: the contribution guide, the RFP, the v
 | Path | Purpose |
 | :--- | :--- |
 | `README.md` | Contribution guide: scope and tracks, LeRobot v3.0 install and format requirements, feature conventions, venue maps, synchronization and conversion guidance, validation. |
-| `assets/Open-H-Hospital-RFP-v1.docx.pdf` | The RFP, verbatim. Authority for tracks, tiers, minimums and proposal requirements. DO NOT MODIFY OR REPLACE (see note below). |
+| `assets/Open-H-Hospital-RFP-v2.docx.pdf` | The current RFP (v2), verbatim. Authority for tracks, tiers, minimums and proposal requirements. DO NOT MODIFY OR REPLACE (see note below). |
+| `assets/older/` | Superseded RFP versions (v1), for reference only. |
 | `templates/dataset_template.md` | Dataset README template; contributors complete a copy as `meta/README.md` inside their dataset. |
 | `scripts/validation/validate_dataset_submission.py` | Local compliance validator; the final check before a dataset is submitted. Includes the video-command lag check and the venue-model data tiers (see "Validation" below). |
 | `scripts/validation/validate_formatting.py` | Deprecated name; a shim that runs `validate_dataset_submission.py` so old command lines keep working. |
@@ -35,7 +36,7 @@ Participation is organized into two tracks (RFP Sections 1 and 4); a team may pr
 
 Track A: **real world** (actual hospital operations), **staged** (physical robots in a laboratory or mock hospital), **simulation** (virtual hospital environments). Track B: **clinical** (working hospital hours, with IRB or ethics oversight), **staged**, **simulation**. The minimum hours per tier are in the RFP tables (Track A under the heading numbered 4.3, Track B under 4.2). READ the numbers from the RFP at need, never duplicate its tables (they would go stale). The RFP is a PDF; extract its text first (see "Reading the RFP" below).
 
-Known defects of the RFP text, inherited from the Open-H-Embodiment RFP (do not repeat them, and do not edit the PDF): one sentence gives the preference order "clinical, in-vivo, ex-vivo, phantom or table-top, simulation" and speaks of relative weights, but the tier tables that follow are what applies; the section numbers run 4.1, 4.3, 4.2, 4.5; the stream list mentions ultrasound and surgical video; the proposal requirements speak of annotation types and labels for Track B; and it says to submit via the "Open-H-Embodiment v2 Google Form" (the Open-H-Hospital form is linked in `README.md`, "Updates"). Dates announced in `README.md` "Updates" supersede the RFP timeline.
+Known defects of the RFP text (v2), mostly inherited from the Open-H-Embodiment RFP (do not repeat them, and do not edit the PDF): one sentence gives the preference order "clinical, in-vivo, ex-vivo, phantom or table-top, simulation" and speaks of relative weights, but the tier tables that follow are what applies; the section numbers run 4.1, 4.3, 4.2, 4.5; the stream list mentions ultrasound and surgical video; the proposal requirements speak of annotation types and labels per type for Track B; and the timeline gives the proposal deadline as "Jan 31, 2026", which should read 2027 (as announced in `README.md`, "Updates"). The submission form is linked in the RFP and in `README.md`; the different short links all lead to the same form.
 
 ## Kinematics Policy
 
@@ -97,19 +98,19 @@ Use the `dataset-conversion` skill (`.claude/skills/dataset-conversion/SKILL.md`
 
 ## The RFP Is Read-Only
 
-`assets/Open-H-Hospital-RFP-v1.docx.pdf` is the verbatim RFP and the authority for tracks, tier minimums and proposal requirements. Agents must not modify, replace, or re-export it, even to fix the defects listed under "Collection-Tier Vocabulary": report them to the maintainers instead. If other documents need numbers that live in the RFP, link to the RFP and do not copy them.
+`assets/Open-H-Hospital-RFP-v2.docx.pdf` is the verbatim RFP (v2; the superseded v1 is in `assets/older/`) and the authority for tracks, tier minimums, the timeline and proposal requirements. Agents must not modify, replace, or re-export it, even to fix the defects listed under "Collection-Tier Vocabulary": report them to the maintainers instead. If other documents need numbers that live in the RFP, link to the RFP and do not copy them.
 
 ### Reading the RFP
 
 The RFP is a PDF; extract its text before quoting or comparing numbers:
 
 ```bash
-pdftotext assets/Open-H-Hospital-RFP-v1.docx.pdf -        # if poppler is installed
+pdftotext assets/Open-H-Hospital-RFP-v2.docx.pdf -        # if poppler is installed
 ```
 
 or, without poppler:
 
 ```bash
 pip install pypdf
-python -c "import pypdf; print('\n'.join(p.extract_text() for p in pypdf.PdfReader('assets/Open-H-Hospital-RFP-v1.docx.pdf').pages))"
+python -c "import pypdf; print('\n'.join(p.extract_text() for p in pypdf.PdfReader('assets/Open-H-Hospital-RFP-v2.docx.pdf').pages))"
 ```

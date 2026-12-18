@@ -61,7 +61,7 @@ Inspect the `features` in `meta/info.json` and sample the data. The validator ch
 
 ### 5. Compute hours and compare against minimums
 
-Hours = `total_frames / fps / 3600`, both read from `meta/info.json`. Cross-check against the total hours stated in `meta/README.md`. Compare against the per-tier hour minimums in the RFP (`assets/Open-H-Hospital-RFP-v1.docx.pdf`; Track A under the heading numbered 4.3, Track B under 4.2); read them from the RFP at review time, never from memory, and never copy the RFP tables into other documents. The RFP is a PDF, so extract its text first (see "Reading the RFP" in `AGENTS.md`). Report hours as the measure of contribution; a trajectory count may be included as supplementary context only.
+Hours = `total_frames / fps / 3600`, both read from `meta/info.json`. Cross-check against the total hours stated in `meta/README.md`. Compare against the per-tier hour minimums in the RFP (`assets/Open-H-Hospital-RFP-v2.docx.pdf`; Track A under the heading numbered 4.3, Track B under 4.2); read them from the RFP at review time, never from memory, and never copy the RFP tables into other documents. The RFP is a PDF, so extract its text first (see "Reading the RFP" in `AGENTS.md`). Report hours as the measure of contribution; a trajectory count may be included as supplementary context only.
 
 ### 6. Confirm this is not raw unlabeled video
 
@@ -86,7 +86,7 @@ Verdict is one of: **accept**, **accept-with-fixes**, **needs-work**.
 
 ## Summary
 - Hours (computed): <X.X> h  (claimed: <Y.Y> h)
-- Collection tier: <tier>; RFP minimum for this tier: see assets/Open-H-Hospital-RFP-v1.docx.pdf
+- Collection tier: <tier>; RFP minimum for this tier: see assets/Open-H-Hospital-RFP-v2.docx.pdf
 - Kinematics (Cartesian EE / base velocity + pose): verified | not verified | inferred-pose (steering review)
 - Validator: <E> errors, <W> warnings
 
